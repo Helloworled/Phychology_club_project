@@ -1,0 +1,34 @@
+{
+  "name": "psychology-club-backend",
+  "version": "0.1.0",
+  "description": "Backend server for the Psychology club project.",
+  "type": "module",
+  "main": "src/index.js",
+  "scripts": {
+    "dev": "node --env-file-if-exists=.env --watch src/index.js",
+    "start": "node --env-file-if-exists=.env src/index.js",
+    "migrate": "node --env-file-if-exists=.env src/db/migrate.js",
+    "bootstrap:admin": "node --env-file-if-exists=.env scripts/bootstrap-admin.js",
+    "hash-password": "node scripts/hash-password.js",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "@node-rs/argon2": "^2.2.2",
+    "cookie-parser": "^1.4.7",
+    "cors": "^2.8.6",
+    "express": "^5.3.0",
+    "jsonwebtoken": "^9.0.3",
+    "pg": "^8.23.1",
+    "uuid": "^14.0.3",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "madge": "^8.0.0",
+    "supertest": "^7.3.2",
+    "vitest": "^3.2.7"
+  }
+}
