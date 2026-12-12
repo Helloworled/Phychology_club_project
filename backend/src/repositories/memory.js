@@ -5,6 +5,7 @@
  * tests so the auth logic can run without a database. Values are cloned on the
  * way in and out to mimic separate database rows.
  */
+import { createCommunityMemoryRepositories } from './communityMemory.js';
 
 // Clone a stored record; a missing lookup becomes `null` like the SQL version.
 function clone(value) {
@@ -17,6 +18,7 @@ export function createMemoryRepositories() {
   const refreshTokensById = new Map();
   const verificationCodesByKey = new Map();
   const accountDeletionsByUserId = new Map();
+  const notificationsById = new Map();
 
   const users = {
     async create(user) {
@@ -289,5 +291,129 @@ export function createMemoryRepositories() {
     },
   };
 
-  return { users, refreshTokens, verificationCodes, accountDeletions };
+  const notifications = {
+    async create(notification) {
+      const record = {
+        id: notification.id,
+        creationDate: notification.creationDate,
+        userId: notification.userId,
+        type: notification.type,
+        title: notification.title ?? null,
+        body: notification.body,
+        priority: notification.priority,
+        readAt: notification.readAt ?? null,
+        deletedAt: notification.deletedAt ?? null,
+        extraInfo: notification.extraInfo ?? null,
+      };
+      notificationsById.set(record.id, record);
+      return clone(record);
+    },
+
+    async findById(id) {
+      return clone(notificationsById.get(id));
+    },
+
+    // Newest first by (creation_date DESC, id DESC), matching the PostgreSQL
+    // ordering. `after` is the decoded composite cursor, if any.
+    async listByUser({
+      userId,
+      unreadOnly = false,
+      includeDeleted = false,
+      type = null,
+      priority = null,
+      after = null,
+      limit = 20,
+    } = {}) {
+      const rows = [];
+
+      for (const notification of notificationsById.values()) {
+        if (notification.userId !== userId) continue;
+        if (!includeDeleted && notification.deletedAt) continue;
+        if (unreadOnly && notification.readAt) continue;
+        if (type && notification.type !== type) continue;
+        if (priority && notification.priority !== priority) continue;
+
+        if (after) {
+          const createdAt = new Date(notification.creationDate).getTime();
+          const afterCreatedAt = new Date(after.createdAt).getTime();
+          if (createdAt > afterCreatedAt) continue;
+          if (createdAt === afterCreatedAt && notification.id >= after.id) continue;
+        }
+
+        rows.push(notification);
+      }
+
+      rows.sort((a, b) => {
+        const diff = new Date(b.creationDate).getTime() - new Date(a.creationDate).getTime();
+        if (diff !== 0) return diff;
+        if (a.id < b.id) return 1;
+        if (a.id > b.id) return -1;
+        return 0;
+      });
+
+      return rows.slice(0, limit).map(clone);
+    },
+
+    async countUnread(userId) {
+      let count = 0;
+      for (const notification of notificationsById.values()) {
+        if (notification.userId === userId && !notification.readAt && !notification.deletedAt) {
+          count += 1;
+        }
+      }
+      return count;
+    },
+
+    async setReadAt(id, readAt) {
+      const notification = notificationsById.get(id);
+      if (!notification) return null;
+      notification.readAt = readAt;
+      return clone(notification);
+    },
+
+    // Mark only active, unread notifications as read. Returns the row count.
+    async markAllRead(userId, readAt) {
+      let count = 0;
+      for (const notification of notificationsById.values()) {
+        if (notification.userId === userId && !notification.readAt && !notification.deletedAt) {
+          notification.readAt = readAt;
+          count += 1;
+        }
+      }
+      return count;
+    },
+
+    // Soft-delete only if it is still active. Returns the updated row or null.
+    async softDelete(id, deletedAt) {
+      const notification = notificationsById.get(id);
+      if (!notification) return null;
+      if (!notification.deletedAt) notification.deletedAt = deletedAt;
+      return clone(notification);
+    },
+
+    async purgeDeletedBefore(cutoff) {
+      let count = 0;
+      for (const [id, notification] of notificationsById) {
+        if (
+          notification.deletedAt &&
+          new Date(notification.deletedAt).getTime() < new Date(cutoff).getTime()
+        ) {
+          notificationsById.delete(id);
+          count += 1;
+        }
+      }
+      return count;
+    },
+  };
+
+  const community = createCommunityMemoryRepositories({ usersById });
+
+  return {
+    users,
+    refreshTokens,
+    verificationCodes,
+    accountDeletions,
+    notifications,
+    ...community,
+  };
 }

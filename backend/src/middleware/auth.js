@@ -80,3 +80,15 @@ export function requireRegularAccount(req, res, next) {
   }
   return next();
 }
+
+/**
+ * Allow only accounts that have a persisted `users` row. The synthetic dev
+ * account has no row and must not use persisted user-owned resources such as
+ * notifications.
+ */
+export function requireStoredAccount(req, res, next) {
+  if (req.user.accountType === 'dev') {
+    return next(errors.forbidden('The dev account cannot use persisted user-owned resources.'));
+  }
+  return next();
+}

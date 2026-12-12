@@ -1,4 +1,18 @@
+import { z } from 'zod';
 import { AppError } from './errors.js';
+
+/**
+ * Parse a boolean query parameter. Only the literal strings `true` and `false`
+ * (or booleans, when used directly in tests) are accepted; anything else is a
+ * validation error. An omitted parameter yields `undefined` so callers can
+ * apply their own default.
+ */
+export const booleanQueryParam = z.preprocess((value) => {
+  if (value === undefined || value === null || value === '') return undefined;
+  if (value === true || value === 'true') return true;
+  if (value === false || value === 'false') return false;
+  return value;
+}, z.boolean().optional());
 
 /**
  * Validate a request payload with a Zod schema.

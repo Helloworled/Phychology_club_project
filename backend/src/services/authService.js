@@ -422,6 +422,11 @@ export function createAuthService({ config, repos, mailer, clock = () => new Dat
       const existing = await accountDeletions.findByUserId(user.id);
       if (existing) throw errors.deletionAlreadyRequested();
 
+      const activeBan = repos.accountBans
+        ? await repos.accountBans.findActiveByUserId(user.id, currentTime())
+        : null;
+      if (activeBan) throw errors.accountBanned();
+
       const createdAt = currentTime();
       const scheduledDeletionDate = addSeconds(createdAt, config.deletion.delayDays * 24 * 60 * 60);
 

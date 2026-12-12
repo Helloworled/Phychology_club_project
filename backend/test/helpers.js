@@ -4,6 +4,8 @@ import { createConsoleMailer } from '../src/mailer/index.js';
 import { createMemoryRepositories } from '../src/repositories/memory.js';
 import { createAdminService } from '../src/services/adminService.js';
 import { createAuthService } from '../src/services/authService.js';
+import { createCommunityService } from '../src/services/communityService.js';
+import { createNotificationService } from '../src/services/notificationService.js';
 
 export const TEST_ORIGIN = 'http://localhost:5173';
 export const TEST_PASSWORD = 'correct-horse-battery-staple';
@@ -43,15 +45,31 @@ export function makeService(overrides = {}) {
   const clock = () => new Date(state.now.getTime());
   const auth = createAuthService({ config, repos, mailer, clock });
   const admin = createAdminService({ config, repos, clock });
-  return { config, repos, mailer, auth, admin, state };
+  const notifications = createNotificationService({ repos, clock });
+  const community = createCommunityService({ config, repos, clock });
+  return { config, repos, mailer, auth, admin, notifications, community, state };
 }
 
 export function makeHttpApp(overrides = {}) {
   const config = makeTestConfig(overrides);
   const repos = createMemoryRepositories();
   const mailer = createConsoleMailer({ log: { info() {} } });
-  const { app, auth, admin } = createApp({ config, repos, mailer });
-  return { app, auth, admin, config, repos, mailer, origin: TEST_ORIGIN };
+  const { app, auth, admin, notifications, community } = createApp({
+    config,
+    repos,
+    mailer,
+  });
+  return {
+    app,
+    auth,
+    admin,
+    notifications,
+    community,
+    config,
+    repos,
+    mailer,
+    origin: TEST_ORIGIN,
+  };
 }
 
 export function latestCodeFor(mailer, email, purpose) {

@@ -114,6 +114,28 @@ export function loadConfig(overrides = {}) {
       workerIntervalSeconds: Number(env.DELETION_WORKER_INTERVAL_SECONDS || 60),
     },
 
+    // Soft-deleted notifications are permanently removed after this retention
+    // period. The purge worker runs on the configured interval.
+    notifications: {
+      retentionDays: Number(env.NOTIFICATION_RETENTION_DAYS || 30),
+      purgeIntervalSeconds: Number(env.NOTIFICATION_PURGE_INTERVAL_SECONDS || 3600),
+    },
+
+    // Community-blog limits and the timezone used for daily quota resets.
+    community: {
+      dailyQuotaTimezone: env.DAILY_QUOTA_TIMEZONE || 'Asia/Shanghai',
+      maxBottleCreationsPerDay: Number(env.BOTTLE_CREATION_DAILY_LIMIT || 3),
+      maxBottlePickupsPerDay: Number(env.BOTTLE_PICKUP_DAILY_LIMIT || 20),
+      maxBottleComments: Number(env.BOTTLE_MAX_COMMENTS || 150),
+      maxBottleEdits: Number(env.BOTTLE_MAX_EDITS || 3),
+    },
+
+    // Shared secret for the service-to-service notification endpoint. In
+    // production a key is mandatory; it is exposed to no browser origin.
+    internalNotifications: {
+      apiKey: env.INTERNAL_NOTIFICATIONS_API_KEY || null,
+    },
+
     // Rate limiting is enabled by default outside tests.
     rateLimit: {
       enabled: parseBoolean(env.RATE_LIMIT_ENABLED, !isTest),

@@ -4,6 +4,8 @@
  * Database columns use snake_case; the service works with camelCase domain
  * objects. Timestamps come back from `pg` as JavaScript Date instances.
  */
+import { createCommunityPgRepositories } from './communityPg.js';
+
 function mapUser(row) {
   if (!row) return null;
   return {
@@ -53,6 +55,22 @@ function mapAccountDeletion(row) {
     userId: row.user_id,
     scheduledDeletionDate: row.scheduled_deletion_date,
     keepPosts: row.keep_posts,
+    extraInfo: row.extra_info,
+  };
+}
+
+function mapNotification(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    creationDate: row.creation_date,
+    userId: row.user_id,
+    type: row.type,
+    title: row.title,
+    body: row.body,
+    priority: row.priority,
+    readAt: row.read_at,
+    deletedAt: row.deleted_at,
     extraInfo: row.extra_info,
   };
 }
@@ -328,5 +346,132 @@ export function createPgRepositories(pool) {
     },
   };
 
-  return { users, refreshTokens, verificationCodes, accountDeletions };
+  const notifications = {
+    async create(notification) {
+      const { rows } = await pool.query(
+        `INSERT INTO notifications
+           (id, creation_date, user_id, type, title, body, priority, read_at, deleted_at, extra_info)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+         RETURNING *`,
+        [
+          notification.id,
+          notification.creationDate,
+          notification.userId,
+          notification.type,
+          notification.title ?? null,
+          notification.body,
+          notification.priority,
+          notification.readAt ?? null,
+          notification.deletedAt ?? null,
+          notification.extraInfo ?? null,
+        ],
+      );
+      return mapNotification(rows[0]);
+    },
+
+    async findById(id) {
+      const { rows } = await pool.query('SELECT * FROM notifications WHERE id = $1', [id]);
+      return mapNotification(rows[0]);
+    },
+
+    // Newest-first listing. `after` is the decoded composite
+    // (creation_date, id) cursor used for stable keyset pagination.
+    async listByUser({
+      userId,
+      unreadOnly = false,
+      includeDeleted = false,
+      type = null,
+      priority = null,
+      after = null,
+      limit = 20,
+    } = {}) {
+      const conditions = ['user_id = $1'];
+      const params = [userId];
+
+      if (!includeDeleted) conditions.push('deleted_at IS NULL');
+      if (unreadOnly) conditions.push('read_at IS NULL');
+      if (type) {
+        params.push(type);
+        conditions.push(`type = $${params.length}`);
+      }
+      if (priority) {
+        params.push(priority);
+        conditions.push(`priority = $${params.length}`);
+      }
+      if (after) {
+        params.push(after.createdAt);
+        const createdAtIndex = params.length;
+        params.push(after.id);
+        conditions.push(`(creation_date, id) < ($${createdAtIndex}::timestamptz, $${params.length}::uuid)`);
+      }
+
+      params.push(limit);
+      const { rows } = await pool.query(
+        `SELECT * FROM notifications
+          WHERE ${conditions.join(' AND ')}
+          ORDER BY creation_date DESC, id DESC
+          LIMIT $${params.length}`,
+        params,
+      );
+      return rows.map(mapNotification);
+    },
+
+    async countUnread(userId) {
+      const { rows } = await pool.query(
+        `SELECT count(*)::int AS count
+           FROM notifications
+          WHERE user_id = $1 AND read_at IS NULL AND deleted_at IS NULL`,
+        [userId],
+      );
+      return rows[0] ? rows[0].count : 0;
+    },
+
+    async setReadAt(id, readAt) {
+      const { rows } = await pool.query(
+        'UPDATE notifications SET read_at = $2 WHERE id = $1 RETURNING *',
+        [id, readAt],
+      );
+      return mapNotification(rows[0]);
+    },
+
+    async markAllRead(userId, readAt) {
+      const { rowCount } = await pool.query(
+        `UPDATE notifications
+            SET read_at = $2
+          WHERE user_id = $1 AND read_at IS NULL AND deleted_at IS NULL`,
+        [userId, readAt],
+      );
+      return rowCount;
+    },
+
+    async softDelete(id, deletedAt) {
+      const { rows } = await pool.query(
+        `UPDATE notifications
+            SET deleted_at = $2
+          WHERE id = $1 AND deleted_at IS NULL
+          RETURNING *`,
+        [id, deletedAt],
+      );
+      return mapNotification(rows[0]);
+    },
+
+    async purgeDeletedBefore(cutoff) {
+      const { rowCount } = await pool.query(
+        'DELETE FROM notifications WHERE deleted_at IS NOT NULL AND deleted_at < $1',
+        [cutoff],
+      );
+      return rowCount;
+    },
+  };
+
+  const community = createCommunityPgRepositories(pool);
+
+  return {
+    users,
+    refreshTokens,
+    verificationCodes,
+    accountDeletions,
+    notifications,
+    ...community,
+  };
 }

@@ -4,6 +4,7 @@ import { createPool } from './db/pool.js';
 import { createConsoleMailer } from './mailer/index.js';
 import { createPgRepositories } from './repositories/pg.js';
 import { runDeletionWorker } from './services/deletionWorker.js';
+import { runNotificationPurgeWorker } from './services/notificationWorker.js';
 
 /**
  * Process entry point: wire PostgreSQL repositories, start the HTTP server,
@@ -44,6 +45,23 @@ const workerTimer = setInterval(() => {
 // Do not keep the process alive solely for the timer.
 if (typeof workerTimer.unref === 'function') workerTimer.unref();
 
+// Permanently remove soft-deleted notifications past the retention period.
+const notificationWorkerIntervalMs =
+  Math.max(10, config.notifications.purgeIntervalSeconds) * 1000;
+const notificationWorkerTimer = setInterval(() => {
+  runNotificationPurgeWorker({
+    pool,
+    retentionDays: config.notifications.retentionDays,
+  })
+    .then((processed) => {
+      if (processed > 0) {
+        console.log(`[notification-worker] purged ${processed} notification(s)`);
+      }
+    })
+    .catch((error) => console.error('[notification-worker]', error));
+}, notificationWorkerIntervalMs);
+if (typeof notificationWorkerTimer.unref === 'function') notificationWorkerTimer.unref();
+
 // Graceful shutdown: stop accepting requests, then drain the pool.
 let shuttingDown = false;
 function shutdown(signal) {
@@ -51,6 +69,7 @@ function shutdown(signal) {
   shuttingDown = true;
   console.log(`[server] received ${signal}, shutting down`);
   clearInterval(workerTimer);
+  clearInterval(notificationWorkerTimer);
   server.close(() => {
     pool.end().finally(() => process.exit(0));
   });

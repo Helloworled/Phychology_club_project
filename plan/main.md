@@ -10,11 +10,7 @@ The project uses Vue.js for the frontend and Node.js for the backend. It uses Po
 
 Version numbers use the vX.X.X syntax.
 
-## Stage 1 scope:
-
-Stage 1 implements regular-user authentication only. Admin and dev accounts, multi-account selection, and admin-only operations are deferred to stage 2.
-
-## Functionality list (as of version 0.0.0):
+## Functionality list (as of version 0.1.0):
 
 [Authentication](Function.authentication.md)
 

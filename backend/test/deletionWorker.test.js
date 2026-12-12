@@ -26,7 +26,7 @@ function createStubPool(dueRows) {
 }
 
 describe('deletion worker', () => {
-  it('deletes posts when keepPosts is false, then removes the account', async () => {
+  it('deletes blog content when keepPosts is false, soft-deletes comments, then removes the account', async () => {
     const pool = createStubPool([{ id: 'deletion-1', user_id: 'user-1', keep_posts: false }]);
 
     const processed = await runDeletionWorker({ pool, now: () => new Date('2026-12-20T00:00:00.000Z') });
@@ -35,8 +35,14 @@ describe('deletion worker', () => {
     const statements = pool.queries.map((entry) => entry.sql);
     expect(statements).toContain('BEGIN');
     expect(statements).toContain('COMMIT');
-    expect(statements.some((sql) => sql.startsWith('DELETE FROM posts'))).toBe(true);
-    expect(statements.some((sql) => sql.startsWith('DELETE FROM comments'))).toBe(true);
+    expect(statements.some((sql) => sql.startsWith('DELETE FROM tree_hollow_posts'))).toBe(true);
+    expect(statements.some((sql) => sql.startsWith('DELETE FROM bottles'))).toBe(true);
+    expect(
+      statements.some((sql) => sql.includes('UPDATE bottle_comments SET deleted_at')),
+    ).toBe(true);
+    expect(
+      statements.some((sql) => sql.includes('UPDATE tree_hollow_comments SET deleted_at')),
+    ).toBe(true);
     expect(statements.some((sql) => sql.startsWith('DELETE FROM users'))).toBe(true);
   });
 
@@ -47,7 +53,8 @@ describe('deletion worker', () => {
 
     expect(processed).toBe(1);
     const statements = pool.queries.map((entry) => entry.sql);
-    expect(statements.some((sql) => sql.startsWith('DELETE FROM posts'))).toBe(false);
+    expect(statements.some((sql) => sql.startsWith('DELETE FROM tree_hollow_posts'))).toBe(false);
+    expect(statements.some((sql) => sql.startsWith('DELETE FROM bottles'))).toBe(false);
     expect(statements.some((sql) => sql.startsWith('DELETE FROM users'))).toBe(true);
   });
 

@@ -27,3 +27,19 @@ export function toDeletionRequest(row) {
     keepPosts: row.keepPosts,
   };
 }
+
+/**
+ * Convert a stored notification into the public API shape.
+ * `readAt`, `deletedAt`, and `extra_info` are internal and never exposed.
+ */
+export function toNotification(row) {
+  return {
+    id: row.id,
+    type: row.type,
+    title: row.title ?? null,
+    body: row.body,
+    priority: row.priority,
+    isRead: row.readAt !== null && row.readAt !== undefined,
+    createdAt: new Date(row.creationDate).toISOString(),
+  };
+}

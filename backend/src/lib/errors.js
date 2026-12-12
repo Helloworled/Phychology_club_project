@@ -54,6 +54,9 @@ export const errors = {
   userNotFound() {
     return new AppError(404, 'USER_NOT_FOUND', 'User does not exist.');
   },
+  notificationNotFound() {
+    return new AppError(404, 'NOTIFICATION_NOT_FOUND', 'Notification does not exist.');
+  },
   invalidCursor() {
     return new AppError(422, 'VALIDATION_ERROR', 'Request validation failed.', [
       { field: 'cursor', issue: 'Invalid cursor.' },
@@ -94,6 +97,81 @@ export const errors = {
   rateLimited(retryAfterSeconds) {
     const error = new AppError(429, 'RATE_LIMITED', 'Too many requests. Please try again later.');
     // The error handler turns this into a Retry-After header.
+    if (retryAfterSeconds !== undefined) error.retryAfterSeconds = retryAfterSeconds;
+    return error;
+  },
+  accountBanned() {
+    return new AppError(403, 'ACCOUNT_BANNED', 'The account is banned from creating or editing blog content.');
+  },
+  cannotBlockSelf() {
+    return new AppError(403, 'CANNOT_BLOCK_SELF', 'You cannot block your own account.');
+  },
+  cannotBanSelf() {
+    return new AppError(403, 'CANNOT_BAN_SELF', 'You cannot ban your own account.');
+  },
+  cannotReportSelf() {
+    return new AppError(403, 'CANNOT_REPORT_SELF', 'You cannot report your own content.');
+  },
+  treeHollowPostNotFound() {
+    return new AppError(404, 'TREE_HOLLOW_POST_NOT_FOUND', 'Tree-hollow post does not exist.');
+  },
+  treeHollowCommentNotFound() {
+    return new AppError(404, 'TREE_HOLLOW_COMMENT_NOT_FOUND', 'Tree-hollow comment does not exist.');
+  },
+  bottleNotFound() {
+    return new AppError(404, 'BOTTLE_NOT_FOUND', 'Bottle does not exist.');
+  },
+  bottleCommentNotFound() {
+    return new AppError(404, 'BOTTLE_COMMENT_NOT_FOUND', 'Bottle comment does not exist.');
+  },
+  reportNotFound() {
+    return new AppError(404, 'REPORT_NOT_FOUND', 'Report does not exist.');
+  },
+  accountBanNotFound() {
+    return new AppError(404, 'ACCOUNT_BAN_NOT_FOUND', 'Account ban does not exist for the target user.');
+  },
+  targetNotFound() {
+    return new AppError(404, 'TARGET_NOT_FOUND', 'Reported target does not exist.');
+  },
+  alreadyReported() {
+    return new AppError(409, 'ALREADY_REPORTED', 'You already reported this target.');
+  },
+  reportAlreadyHandled() {
+    return new AppError(409, 'REPORT_ALREADY_HANDLED', 'The report has already been handled.');
+  },
+  alreadyBanned() {
+    return new AppError(409, 'ALREADY_BANNED', 'The target account already has an active ban.');
+  },
+  targetHasNoAuthor() {
+    return new AppError(409, 'TARGET_HAS_NO_AUTHOR', 'The reported content has no author to ban.');
+  },
+  bottleEditLimitReached() {
+    return new AppError(409, 'BOTTLE_EDIT_LIMIT_REACHED', 'The bottle has already been edited three times.');
+  },
+  bottleAlreadyCommented() {
+    return new AppError(409, 'BOTTLE_ALREADY_COMMENTED', 'You already commented on this bottle.');
+  },
+  bottleCommentLimitReached() {
+    return new AppError(409, 'BOTTLE_COMMENT_LIMIT_REACHED', 'The bottle already has 150 active comments.');
+  },
+  bottleClosed() {
+    return new AppError(409, 'BOTTLE_CLOSED', 'The bottle is closed and cannot receive new comments.');
+  },
+  bottleCreationLimitReached(retryAfterSeconds) {
+    const error = new AppError(
+      429,
+      'BOTTLE_CREATION_LIMIT_REACHED',
+      'The user reached the daily limit of 3 bottle creations.',
+    );
+    if (retryAfterSeconds !== undefined) error.retryAfterSeconds = retryAfterSeconds;
+    return error;
+  },
+  bottlePickupLimitReached(retryAfterSeconds) {
+    const error = new AppError(
+      429,
+      'BOTTLE_PICKUP_LIMIT_REACHED',
+      'The user reached the daily limit of 20 counted bottle pickups.',
+    );
     if (retryAfterSeconds !== undefined) error.retryAfterSeconds = retryAfterSeconds;
     return error;
   },
