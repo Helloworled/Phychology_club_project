@@ -1,0 +1,179 @@
+.milkdown-host .milkdown {
+  --nord-0: var(--surface);
+  --nord-1: var(--surface-2);
+  --nord-2: var(--line);
+  --nord-3: var(--muted);
+  --nord-4: var(--ink);
+  --nord-5: var(--accent);
+  --nord-6: var(--accent-strong);
+  --nord-7: var(--accent);
+  --nord-8: var(--accent);
+  --nord-9: var(--accent-strong);
+  --nord-10: var(--muted);
+  --nord-11: var(--surface-2);
+  --nord-12: var(--line);
+  --nord-13: var(--surface-2);
+  --nord-14: var(--danger);
+  --nord-15: var(--success);
+}
+
+.milkdown-host .milkdown,
+.milkdown-host .ProseMirror {
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-sans);
+}
+
+.milkdown-host .ProseMirror {
+  min-height: 180px;
+  padding: 0.85rem 1rem 1.1rem;
+  font-size: 15px;
+  line-height: 1.7;
+  outline: none;
+  overflow-wrap: anywhere;
+}
+
+.milkdown-host .ProseMirror > * + * {
+  margin-top: 0.75rem;
+}
+
+.milkdown-host .ProseMirror p {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.milkdown-host .ProseMirror h1 {
+  font-size: 1.5rem;
+  font-weight: 650;
+  line-height: 1.3;
+  margin: 0.4rem 0 0;
+}
+
+.milkdown-host .ProseMirror h2 {
+  font-size: 1.25rem;
+  font-weight: 650;
+  line-height: 1.35;
+  margin: 0.3rem 0 0;
+}
+
+.milkdown-host .ProseMirror h3 {
+  font-size: 1.1rem;
+  font-weight: 650;
+  margin: 0.25rem 0 0;
+}
+
+.milkdown-host .ProseMirror h4,
+.milkdown-host .ProseMirror h5,
+.milkdown-host .ProseMirror h6 {
+  font-size: 1rem;
+  font-weight: 650;
+}
+
+.milkdown-host .ProseMirror ul {
+  list-style: disc;
+  padding-left: 1.4rem;
+}
+
+.milkdown-host .ProseMirror ol {
+  list-style: decimal;
+  padding-left: 1.4rem;
+}
+
+.milkdown-host .ProseMirror li {
+  margin: 0.15rem 0;
+}
+
+.milkdown-host .ProseMirror li > p {
+  margin: 0;
+}
+
+.milkdown-host .ProseMirror ul[data-type='taskList'] {
+  list-style: none;
+  padding-left: 0.2rem;
+}
+
+.milkdown-host .ProseMirror ul[data-type='taskList'] li {
+  display: flex;
+  gap: 0.5rem;
+  align-items: flex-start;
+}
+
+.milkdown-host .ProseMirror ul[data-type='taskList'] li > div {
+  flex: 1;
+}
+
+.milkdown-host .ProseMirror blockquote {
+  border-left: 4px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  background: color-mix(in srgb, var(--surface-2) 65%, transparent);
+  padding: 0.4rem 0 0.4rem 1rem;
+  color: var(--muted);
+}
+
+.milkdown-host .ProseMirror code {
+  background: var(--surface-2);
+  border-radius: 4px;
+  padding: 0.12rem 0.35rem;
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+}
+
+.milkdown-host .ProseMirror pre {
+  background: var(--surface-2);
+  border-radius: 10px;
+  padding: 0.9rem 1rem;
+  overflow-x: auto;
+}
+
+.milkdown-host .ProseMirror pre code {
+  background: transparent;
+  padding: 0;
+  font-size: 0.85rem;
+}
+
+.milkdown-host .ProseMirror a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.milkdown-host .ProseMirror hr {
+  border: none;
+  border-top: 1px solid var(--line);
+  margin: 1rem 0;
+}
+
+.milkdown-host .ProseMirror table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+  table-layout: fixed;
+}
+
+.milkdown-host .ProseMirror th,
+.milkdown-host .ProseMirror td {
+  border: 1px solid var(--line);
+  padding: 0.35rem 0.6rem;
+  vertical-align: top;
+}
+
+.milkdown-host .ProseMirror th {
+  background: var(--surface-2);
+  font-weight: 600;
+}
+
+.milkdown-host .ProseMirror p.is-editor-empty:first-child::before {
+  color: var(--muted);
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  pointer-events: none;
+}
+
+.milkdown-host .ProseMirror .ProseMirror-selectednode {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.milkdown-host .ProseMirror-gapcursor:after {
+  border-top-color: var(--accent);
+}

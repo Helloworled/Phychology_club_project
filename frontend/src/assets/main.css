@@ -1,35 +1,244 @@
-@import './base.css';
+@import 'tailwindcss';
+@import './theme.css';
 
-#app {
-  max-width: 1280px;
-  margin: 0 auto;
-  padding: 2rem;
-  font-weight: normal;
-}
-
-a,
-.green {
-  text-decoration: none;
-  color: hsla(160, 100%, 37%, 1);
-  transition: 0.4s;
-  padding: 3px;
-}
-
-@media (hover: hover) {
-  a:hover {
-    background-color: hsla(160, 100%, 37%, 0.2);
+@layer base {
+  * {
+    border-color: var(--line);
   }
-}
 
-@media (min-width: 1024px) {
+  html {
+    scroll-behavior: smooth;
+  }
+
   body {
-    display: flex;
-    place-items: center;
+    min-height: 100dvh;
+    background-color: var(--canvas);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
   }
 
-  #app {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    padding: 0 2rem;
+  ::selection {
+    background-color: var(--accent-soft);
+    color: var(--accent-strong);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    html {
+      scroll-behavior: auto;
+    }
+
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.001ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.001ms !important;
+    }
+  }
+}
+
+@layer components {
+  .page {
+    @apply mx-auto w-full max-w-[1080px] px-4 py-8 sm:px-6 sm:py-10;
+  }
+
+  .page-narrow {
+    @apply mx-auto w-full max-w-[640px] px-4 py-8 sm:px-6 sm:py-10;
+  }
+
+  .card {
+    @apply rounded-[var(--radius-card)] border border-line bg-surface shadow-[var(--shadow-card)];
+  }
+
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg border border-transparent px-3.5 py-2 text-sm font-medium transition-colors duration-150 select-none disabled:cursor-not-allowed disabled:opacity-55;
+  }
+
+  .btn-primary {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg border border-transparent bg-accent px-3.5 py-2 text-sm font-medium text-accent-ink transition-colors duration-150 select-none hover:bg-accent-strong disabled:cursor-not-allowed disabled:opacity-55;
+  }
+
+  .btn-secondary {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg border border-line bg-surface px-3.5 py-2 text-sm font-medium text-ink transition-colors duration-150 select-none hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-55;
+  }
+
+  .btn-ghost {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg border border-transparent px-3.5 py-2 text-sm font-medium text-muted transition-colors duration-150 select-none hover:bg-surface-2 hover:text-ink disabled:cursor-not-allowed disabled:opacity-55;
+  }
+
+  .btn-danger {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg border border-transparent bg-danger px-3.5 py-2 text-sm font-medium text-white transition-colors duration-150 select-none hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-55;
+  }
+
+  .btn-sm {
+    @apply px-2.5 py-1.5 text-xs;
+  }
+
+  .input {
+    @apply w-full rounded-lg border border-line bg-surface px-3 py-2 text-sm text-ink placeholder:text-muted/70 focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/25 disabled:cursor-not-allowed disabled:opacity-60;
+  }
+
+  .field-label {
+    @apply mb-1.5 block text-sm font-medium text-ink;
+  }
+
+  .field-hint {
+    @apply mt-1 text-xs text-muted;
+  }
+
+  .field-error {
+    @apply mt-1 text-xs text-danger;
+  }
+
+  .chip {
+    @apply inline-flex items-center gap-1 rounded-full border border-line bg-surface-2 px-2.5 py-0.5 text-xs font-medium text-muted;
+  }
+
+  .chip-accent {
+    @apply inline-flex items-center gap-1 rounded-full bg-accent-soft px-2.5 py-0.5 text-xs font-medium text-accent-strong;
+  }
+
+  .link {
+    @apply text-accent underline-offset-4 hover:underline;
+  }
+
+  .table-base {
+    @apply w-full border-collapse text-left text-sm;
+  }
+
+  .table-base thead th {
+    @apply border-b border-line px-3 py-2 text-xs font-semibold tracking-wide text-muted uppercase;
+  }
+
+  .table-base tbody td {
+    @apply border-b border-line px-3 py-2.5 align-top;
+  }
+
+  .prose-body {
+    @apply text-[15px] leading-7 text-ink;
+  }
+
+  .prose-body > * + * {
+    @apply mt-3;
+  }
+
+  .prose-body h1 {
+    @apply mt-6 text-2xl font-semibold tracking-tight;
+  }
+
+  .prose-body h2 {
+    @apply mt-5 text-xl font-semibold tracking-tight;
+  }
+
+  .prose-body h3 {
+    @apply mt-4 text-lg font-semibold;
+  }
+
+  .prose-body h4,
+  .prose-body h5,
+  .prose-body h6 {
+    @apply mt-4 text-base font-semibold;
+  }
+
+  .prose-body p {
+    @apply whitespace-pre-wrap break-words;
+  }
+
+  .prose-body ul {
+    @apply list-disc space-y-1 pl-6;
+  }
+
+  .prose-body ol {
+    @apply list-decimal space-y-1 pl-6;
+  }
+
+  .prose-body li > ul,
+  .prose-body li > ol {
+    @apply mt-1;
+  }
+
+  .prose-body blockquote {
+    @apply border-l-4 border-accent/40 bg-surface-2/60 py-1 pl-4 text-muted;
+  }
+
+  .prose-body code {
+    @apply rounded bg-surface-2 px-1.5 py-0.5 font-mono text-[0.85em];
+  }
+
+  .prose-body pre {
+    @apply overflow-x-auto rounded-lg bg-surface-2 p-4 text-sm;
+  }
+
+  .prose-body pre code {
+    @apply bg-transparent p-0;
+  }
+
+  .prose-body a {
+    @apply text-accent underline underline-offset-4;
+  }
+
+  .prose-body hr {
+    @apply my-6 border-line;
+  }
+
+  .prose-body table {
+    @apply w-full border-collapse text-sm;
+  }
+
+  .prose-body th,
+  .prose-body td {
+    @apply border border-line px-3 py-1.5;
+  }
+
+  .prose-body th {
+    @apply bg-surface-2 font-semibold;
+  }
+
+  .prose-body input[type='checkbox'] {
+    @apply mr-1.5 align-middle;
+  }
+
+  .prose-body img {
+    @apply hidden;
+  }
+}
+
+#nprogress {
+  pointer-events: none;
+}
+
+#nprogress .bar {
+  background: var(--accent);
+  position: fixed;
+  z-index: 2000;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 2px;
+}
+
+#nprogress .peg {
+  display: block;
+  position: absolute;
+  right: 0;
+  width: 100px;
+  height: 100%;
+  box-shadow:
+    0 0 10px var(--accent),
+    0 0 5px var(--accent);
+  opacity: 1;
+  transform: rotate(3deg) translate(0, -4px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #nprogress .bar {
+    transition: none;
   }
 }
