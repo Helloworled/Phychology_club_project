@@ -1,0 +1,2955 @@
+openapi: 3.1.0
+info:
+  title: Psychology Club API
+  version: 0.1.0
+  description: |
+    REST API for the Psychology Club project.
+
+    ## Conventions
+
+    - Base URL: `https://api.<APP_DOMAIN>/v1`
+    - The API version path (`/v1`) is independent of the project version (`vX.X.X`).
+    - The service also exposes `GET /health` at the server root, outside `/v1`. It requires no authentication and returns `{ "status": "ok" }`.
+    - The API URL and the app URL are different. Configure CORS with credentials enabled and an explicit allowed origin for the app.
+    - For cookie authentication, the app and API must be same-site; subdomains are acceptable. If they are on different registrable domains, use a same-origin reverse proxy or `SameSite=None` with CSRF tokens.
+    - Request and response bodies use JSON (`Content-Type: application/json`).
+    - IDs are UUIDv7 strings. Timestamps are RFC 3339 UTC strings.
+    - Paths use lowercase nouns and kebab-case. HTTP methods express the action.
+    - Authentication uses cookies; see below.
+    - Endpoints are either `Auth: none` (public) or `Auth: required`. There is no optional-auth mode. Public endpoints ignore authentication cookies and behave identically for anonymous and logged-in users. Owner-only views are under `/users/me`.
+    - Every `Auth: required` endpoint rejects an account with a pending deletion request with `403 ACCOUNT_PENDING_DELETION`, even if a short-lived access token is still valid. The sole exception is `POST /users/me/deletion-request`, which returns `409 DELETION_ALREADY_REQUESTED` when a request already exists.
+    - Pagination uses `?cursor=<opaque>&limit=<n>` and returns `{ "items": [...], "nextCursor": "..." }`. Default limit is 20, maximum is 100.
+
+    ### Cookie authentication
+
+    The API does not use an `Authorization` header. Normal account sessions transport both tokens as cookies; the dev account uses only `access_token` and has no refresh token.
+
+    | Cookie          | Flags                                           | Path       | Lifetime                                                                       | Purpose                                      |
+    | --------------- | ----------------------------------------------- | ---------- | ------------------------------------------------------------------------------ | -------------------------------------------- |
+    | `access_token`  | `HttpOnly; SameSite=Lax`; `Secure` when enabled | `/v1`      | Session cookie; the JWT `exp` is short-lived                                   | JWT that authenticates API requests          |
+    | `refresh_token` | `HttpOnly; SameSite=Lax`; `Secure` when enabled | `/v1/auth` | Persistent; sliding expiry, extended on each refresh up to an absolute maximum | Opaque token used only by refresh and logout |
+
+    - The frontend sends requests with credentials, for example `fetch(url, { credentials: "include" })`.
+    - CORS must allow credentials from the exact app origin. Wildcard origins are not allowed with credentials.
+    - `POST /auth/login`, `POST /auth/login/select`, and `POST /auth/refresh` set the cookies with `Set-Cookie`; `POST /auth/logout` clears them.
+    - The access token is never returned in a response body. The refresh token is never exposed to JavaScript. Only a hash of the refresh token is stored in the database.
+    - A dev-account login is access-token-only: it sets `access_token` and clears `refresh_token`; no refresh-token row is stored. `POST /auth/refresh` therefore cannot refresh a dev session.
+    - Refresh tokens are **not rotated**. Each successful refresh keeps the same token value and extends its sliding expiration to `min(now + refresh TTL, absolute session expiry)`. The server updates the database row and re-sets the `refresh_token` cookie with the new `Max-Age`.
+    - Because the refresh token is not rotated, concurrent refresh requests do not invalidate each other; coalescing them is still recommended to avoid redundant work.
+    - The access token is a short-lived JWT signed by the server with a configurable key. It contains `sub`, `accountType`, `iat`, and `exp`. Its TTL is server-configured and should be 5-15 minutes. The refresh token is an opaque random value with a sliding TTL and an absolute maximum session age.
+    - When an endpoint requires authentication and the access token is missing or expired, the API returns `401 UNAUTHORIZED`. The client calls `POST /auth/refresh` once and retries the original request. If refresh fails, protected pages redirect to login; public pages continue as anonymous.
+    - On app start, call `POST /auth/refresh` once. A `204` restores the access cookie; then call `GET /users/me` to load the current user. A `401` means the visitor is anonymous.
+    - Public endpoints never authenticate the request; do not rely on a cookie being honored by a public endpoint.
+    - Because the app uses cookies for sessions, all public state-changing requests require CSRF protection: `SameSite=Lax` plus an `Origin` check against an explicit allowlist on `POST`, `PATCH`, and `DELETE`, including login and logout. Internal endpoints under `/internal` are exempt because they are service-to-service only. Requests with a missing, `null`, or foreign `Origin` are rejected with `403 CSRF_REJECTED`. A CSRF token is optional but recommended.
+    - Most per-endpoint error lists below omit `403 CSRF_REJECTED` for brevity; every public `POST`, `PATCH`, and `DELETE` can return it. Internal endpoints are exempt.
+    - Auth responses and responses containing user data must send `Cache-Control: no-store`.
+    - Rate limits are server-configured per endpoint and client IP. Rate limiting is applied to the auth, community-blog, notification, internal, and admin routes; the user profile and deletion-request routes are not rate-limited. `429 RATE_LIMITED` responses include `Retry-After`. Community-blog daily quota responses also use `429` and include `Retry-After`.
+    - Logout deletes the current refresh token. Password reset deletes all refresh tokens for the account. A deletion request deletes all refresh tokens and verification codes immediately. Access tokens are not individually revoked; keep their TTL very short, and reject accounts pending deletion through the account-status check on required-auth endpoints.
+
+    ### Error format
+
+    ```json
+    {
+      "error": {
+        "code": "VALIDATION_ERROR",
+        "message": "Human-readable message.",
+        "details": [
+          { "field": "email", "issue": "Invalid email address." }
+        ]
+      }
+    }
+    ```
+
+    `details` is optional and may be an array of field errors or an object with error-specific data. `code` is stable and should be used by the frontend.
+
+    ### Error codes
+
+    | HTTP status | Code                            | Meaning                                                                 |
+    | ----------- | ------------------------------- | ----------------------------------------------------------------------- |
+    | 400         | `INVALID_OR_EXPIRED_CODE`       | Verification code is invalid, expired, or already used.                 |
+    | 401         | `UNAUTHORIZED`                  | Missing, expired, or invalid `access_token` cookie.                     |
+    | 401         | `INVALID_CREDENTIALS`           | Login account or password is incorrect.                                 |
+    | 401         | `INVALID_REFRESH_TOKEN`         | Refresh token is missing, expired, or revoked.                          |
+    | 401         | `INVALID_SELECTION_TOKEN`       | Login selection token is invalid or expired.                            |
+    | 403         | `FORBIDDEN`                     | Authenticated but not allowed to perform the action.                    |
+    | 403         | `ACCOUNT_PENDING_DELETION`      | The account has a pending deletion request and cannot be used.          |
+    | 403         | `EMAIL_NOT_VERIFIED`            | Login attempted before the account email was verified.                  |
+    | 403         | `CSRF_REJECTED`                 | CSRF validation failed on a public state-changing request.              |
+    | 403         | `CANNOT_DELETE_SELF`            | Admin attempted to delete their own account.                            |
+    | 403         | `ACCOUNT_BANNED`                | The account is banned from creating or editing blog content.            |
+    | 403         | `CANNOT_BLOCK_SELF`             | User attempted to block their own account.                              |
+    | 403         | `CANNOT_BAN_SELF`               | Admin attempted to ban their own account.                               |
+    | 403         | `CANNOT_REPORT_SELF`            | User attempted to report their own content.                             |
+    | 404         | `NOT_FOUND`                     | No route or resource matches the request.                               |
+    | 404         | `NOTIFICATION_NOT_FOUND`        | Notification does not exist or is not visible to the caller.            |
+    | 404         | `NO_DELETION_REQUEST`           | No pending deletion request exists.                                     |
+    | 404         | `USER_NOT_FOUND`                | User does not exist.                                                    |
+    | 404         | `TREE_HOLLOW_POST_NOT_FOUND`    | Tree-hollow post does not exist or is not visible to the caller.        |
+    | 404         | `TREE_HOLLOW_COMMENT_NOT_FOUND` | Tree-hollow comment or parent comment does not exist or is not visible. |
+    | 404         | `BOTTLE_NOT_FOUND`              | Bottle does not exist or is not visible to the caller.                  |
+    | 404         | `BOTTLE_COMMENT_NOT_FOUND`      | Bottle comment does not exist or is not visible to the caller.          |
+    | 404         | `REPORT_NOT_FOUND`              | Report does not exist.                                                  |
+    | 404         | `ACCOUNT_BAN_NOT_FOUND`         | Account ban does not exist for the target user.                         |
+    | 404         | `TARGET_NOT_FOUND`              | Reported target does not exist or is not visible to the caller.         |
+    | 409         | `USERNAME_TAKEN`                | Username is already in use.                                             |
+    | 409         | `EMAIL_TAKEN`                   | Email is already in use for the target account type.                    |
+    | 409         | `ACCOUNT_SELECTION_REQUIRED`    | Multiple accounts match the login credentials.                          |
+    | 409         | `DELETION_ALREADY_REQUESTED`    | A deletion request is already pending.                                  |
+    | 409         | `DELETION_NOT_REVERSIBLE`       | The scheduled deletion time has passed.                                 |
+    | 409         | `ALREADY_REPORTED`              | The user already reported this target.                                  |
+    | 409         | `REPORT_ALREADY_HANDLED`        | The report has already been dismissed or resolved.                      |
+    | 409         | `ALREADY_BANNED`                | The target account already has an active ban.                           |
+    | 409         | `BOTTLE_EDIT_LIMIT_REACHED`     | The bottle has already been edited three times.                         |
+    | 409         | `BOTTLE_ALREADY_COMMENTED`      | The user already commented on this bottle.                              |
+    | 409         | `BOTTLE_COMMENT_LIMIT_REACHED`  | The bottle already has 150 active comments.                             |
+    | 409         | `BOTTLE_CLOSED`                 | The bottle is closed and cannot receive new comments.                   |
+    | 409         | `TARGET_HAS_NO_AUTHOR`          | The reported content has no author to ban.                              |
+    | 413         | `PAYLOAD_TOO_LARGE`             | Request body exceeds the configured size limit.                         |
+    | 422         | `VALIDATION_ERROR`              | Request body or query parameters are invalid.                           |
+    | 429         | `RATE_LIMITED`                  | Too many requests.                                                      |
+    | 429         | `BOTTLE_CREATION_LIMIT_REACHED` | The user reached the daily limit of 3 bottle creations.                 |
+    | 429         | `BOTTLE_PICKUP_LIMIT_REACHED`   | The user reached the daily limit of 20 counted bottle pickups.          |
+    | 500         | `INTERNAL_ERROR`                | Unexpected server error.                                                |
+
+    ## Notes and assumptions
+
+    - Authentication supports regular, admin, and the config-only dev account. The dev account can log in by email when enabled, participates in account selection, uses access-token-only sessions, and has admin-level access for maintenance tasks.
+    - There is no optional-auth mode. Public endpoints ignore authentication cookies.
+    - Account deletion stalls the account immediately: refresh tokens and verification codes are deleted, login is blocked, and all authenticated endpoints return `403 ACCOUNT_PENDING_DELETION` except that re-requesting deletion returns `409 DELETION_ALREADY_REQUESTED`. Access tokens are not individually revoked and may remain valid until their short `exp`; account-status checks still reject them.
+    - The user's own comments are always deleted when the account is deleted. With `keepPosts = false`, the user's tree-hollow posts and bottles and all comments on them are deleted. With `keepPosts = true`, tree-hollow posts and bottles are orphaned and other users' comments remain.
+    - Deleting an admin account follows the admin account rules; content handling and token cleanup are not specified.
+    - The dev account is config-based, disabled by default, and has no `users` row or refresh tokens. When enabled, it logs in by email using `DEV_ACCOUNT_EMAIL` plus `DEV_ACCOUNT_PASSWORD` or `DEV_ACCOUNT_PASSWORD_HASH`; login by its configured username is not supported. It is granted admin-level access but must not use persisted user-owned resources.
+    - The first admin bootstrap mechanism is a deployment requirement.
+    - Refresh tokens are not rotated. They use a sliding TTL plus an absolute maximum session age. Only a hash is stored; logout, password reset, and account deletion delete the relevant refresh-token rows.
+    - No refresh-token family or reuse detection is implemented.
+    - Email verification is required before login. The randomized username avoids exposing the email publicly. Email-verification and password-reset codes are stored hashed, expire quickly, and allow limited attempts. Password reset is available only for regular accounts.
+    - Notifications use soft delete. User lists, unread counts, and user single-get exclude soft-deleted notifications; admins may include them with `includeDeleted=true`. Soft-deleted notifications are purged after the configured retention period and cannot be restored by users.
+    - Notification creation is internal and system-only. Admins may create `admin_message` notifications; users cannot send notifications to other users.
+    - The community blog is split into the independent tree-hollow and floating-bottle subsystems. They share tags, reports, user blocks, and account bans.
+    - Tree-hollow posts and comments are public reads. The public author display is the account nickname (the account `username`); email, user ID, and account type are never exposed. Private posts are owner-only and are read through `/users/me` endpoints.
+    - Public tree-hollow endpoints ignore authentication cookies, so the caller's user blocks apply only to `GET /users/me/tree-hollow/feed`. Blocks are viewer-side filters and never restrict the blocked user.
+    - Tree-hollow comments nest with no maximum depth. Reaction labels are allowed only on top-level comments, one per comment, and the body is always required. A deleted comment with non-deleted descendants is returned as a placeholder.
+    - Floating-bottle endpoints require login and never expose the author. Each user may comment once per bottle, including after a soft delete. A bottle accepts at most 150 active comments and has a 3-edit limit. Users may create 3 bottles and make 20 counted pickups per day; full-bottle pickups do not consume the pickup quota. Closed bottles reject pickup and new comments, while the author and prior commenters may still view them.
+    - Blog posts, comments, bottles, and bottle comments use soft deletion. Users may edit their own content with no time limit, except the floating-bottle 3-edit cap.
+    - Reports are manual and separate from the future AI moderation queue. Reporter identity is never exposed. Reported content stays visible until an admin dismisses the report, deletes the content, or bans the author.
+    - Account bans are admin sanctions with an optional expiry; null expiry is permanent. A ban blocks creating or editing blog content and requesting account deletion, but allows login, reading, deleting one's own content, and reporting.
+    - The dev account cannot create or own blog content, comments, reports, blocks, or bottle pickups. Admin actions performed by the dev account store no acting user.
+    - Community-blog notifications are not emitted in v1.
+    - The community blog has no likes, favorites, view counts, visitor logs, heat rankings, or private messaging.
+    - AI moderation and AI-generated bottle themes are future features and are not part of v1.
+    - Community-blog daily quotas reset at 00:00 in the configured daily-quota timezone, which defaults to `Asia/Shanghai`.
+    - AI assisted chat endpoints are not defined because the feature is not planned to be implemented.
+    - Audit and logging endpoints are not implemented.
+servers:
+  - url: /
+    description: Current origin. Paths include the `/v1` prefix; `GET /health` is outside `/v1`.
+tags:
+  - name: Health
+  - name: Authentication
+  - name: User control
+  - name: Community blog - Tags
+  - name: Community blog - Tree hollow
+  - name: Community blog - Personalized tree hollow
+  - name: Community blog - Floating bottle
+  - name: Community blog - Personalized bottles
+  - name: Community blog - Reports
+  - name: Community blog - User blocks
+  - name: Notifications
+  - name: Internal
+  - name: Admin
+security: []
+x-shared:
+  errorContent: &errorContent
+    application/json:
+      schema:
+        $ref: '#/components/schemas/ErrorEnvelope'
+  retryHeaders: &retryHeaders
+    Retry-After:
+      $ref: '#/components/headers/RetryAfter'
+paths:
+  /health:
+    get:
+      operationId: healthCheck
+      tags: [Health]
+      summary: Service health check
+      security: []
+      responses:
+        '200':
+          description: Service is healthy.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    type: string
+                    const: ok
+
+  /v1/auth/register:
+    post:
+      operationId: register
+      tags: [Authentication]
+      summary: Register a regular account
+      description: |
+        Registers a regular account and sends an email verification code. Registration does not create a session; the client calls `POST /auth/login` after successful verification.
+
+        - `email` is required, normalized to lowercase, and must be unique among `regular` accounts (case-insensitive).
+        - `username` is optional, globally unique (case-insensitive), 3-100 characters, may contain only letters, digits, `_`, and `-`, and must not contain `@`. If omitted, the server generates a random URL-safe username and guarantees uniqueness. The email is never used as the username.
+        - `password` must be 12-128 characters (server-configured policy) and is stored as an Argon2id hash.
+        - The server always assigns `accountType = "regular"`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+      responses:
+        '201':
+          description: Registered; no session was created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserResponse'
+        '409':
+          description: 'Error codes: `USERNAME_TAKEN`, `EMAIL_TAKEN`.'
+          content: *errorContent
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /v1/auth/email-verification/request:
+    post:
+      operationId: requestEmailVerification
+      tags: [Authentication]
+      summary: Request an email verification code
+      description: Sends a verification code when an active, unverified account exists. If the account is missing, already verified, or pending deletion, no code is sent, but the response is the same. Always returns the same response to avoid revealing account state. Replaces any existing email-verification code for the account. Per-account and per-IP resend cooldowns and rate limits apply.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmailRequest'
+      responses:
+        '202':
+          description: Accepted; response is identical whether or not the account needs verification.
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /v1/auth/email-verification/confirm:
+    post:
+      operationId: confirmEmailVerification
+      tags: [Authentication]
+      summary: Confirm email verification
+      description: Marks the account's email as verified and deletes the code after success. The code is deleted after the maximum number of failed attempts or on expiry.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmailVerificationConfirmRequest'
+      responses:
+        '204':
+          description: Email verified.
+        '400':
+          $ref: '#/components/responses/InvalidOrExpiredCode'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /v1/auth/login:
+    post:
+      operationId: login
+      tags: [Authentication]
+      summary: Log in with email/username and password
+      description: |
+        If `account` contains `@`, it is treated as an email; otherwise it is treated as a username. Usernames cannot contain `@`, so this is unambiguous.
+
+        Email is unique per stored account type, so at most one regular and one admin account can match; the enabled dev account can also match. If exactly one account matches the credentials, the server sets the authentication cookies and returns the user.
+
+        - An account with a pending deletion request cannot log in: `403 ACCOUNT_PENDING_DELETION`.
+        - An account with an unverified email cannot log in: `403 EMAIL_NOT_VERIFIED`.
+        - If multiple account types match the credentials, the response is `409 ACCOUNT_SELECTION_REQUIRED` with a short-lived `selectionToken` and the available account types.
+        - Dev login is supported by email when the dev account is enabled. The dev account is matched by its configured email and password (or password hash); login by its configured username is not supported.
+        - When enabled and its credentials match, the dev account is included as a login candidate and participates in account-type selection.
+        - A dev-account login sets only `access_token` and clears `refresh_token`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Logged in; authentication cookies are set.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserResponse'
+        '401':
+          description: 'Error codes: `INVALID_CREDENTIALS`.'
+          content: *errorContent
+        '403':
+          description: 'Error codes: `ACCOUNT_PENDING_DELETION`, `EMAIL_NOT_VERIFIED`.'
+          content: *errorContent
+        '409':
+          description: 'Error codes: `ACCOUNT_SELECTION_REQUIRED`. Details contain a short-lived `selectionToken` and available `accounts`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              example:
+                error:
+                  code: ACCOUNT_SELECTION_REQUIRED
+                  message: Multiple accounts match these credentials.
+                  details:
+                    selectionToken: opaque-token
+                    accounts:
+                      - accountType: regular
+                      - accountType: admin
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /v1/auth/login/select:
+    post:
+      operationId: selectLoginAccount
+      tags: [Authentication]
+      summary: Complete login after account-type selection
+      description: Completes login after `ACCOUNT_SELECTION_REQUIRED`. `accountType` must be one of the account types returned by the login response. Supported account types are `regular`, `admin`, and `dev` (when the dev account is enabled and was offered). Selecting the dev account sets only `access_token` and clears `refresh_token`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginSelectRequest'
+      responses:
+        '200':
+          description: Logged in; authentication cookies are set.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserResponse'
+        '401':
+          description: 'Error codes: `INVALID_SELECTION_TOKEN`.'
+          content: *errorContent
+        '403':
+          description: 'Error codes: `FORBIDDEN`, `ACCOUNT_PENDING_DELETION`.'
+          content: *errorContent
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /v1/auth/refresh:
+    post:
+      operationId: refreshSession
+      tags: [Authentication]
+      summary: Refresh the session access token
+      description: Issues a new access token and extends the refresh token's sliding expiry, up to the absolute session expiry. The refresh token value is not rotated. Refresh tokens are deleted immediately when the account requests deletion, so a pending or deleted account cannot refresh. On `401 INVALID_REFRESH_TOKEN`, the server clears the stale cookies and the client treats the visitor as anonymous or redirects to login.
+      security:
+        - refreshCookie: []
+      responses:
+        '204':
+          description: New cookies set; no response body.
+        '401':
+          description: 'Error codes: `INVALID_REFRESH_TOKEN`. Stale cookies are cleared.'
+          content: *errorContent
+        '403':
+          description: 'Error codes: `CSRF_REJECTED`.'
+          content: *errorContent
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /v1/auth/logout:
+    post:
+      operationId: logout
+      tags: [Authentication]
+      summary: Log out and clear session cookies
+      description: Deletes the current refresh-token row and clears the `access_token` and `refresh_token` cookies. Returns `204` even when no valid refresh token is present, so the endpoint is idempotent.
+      security:
+        - refreshCookie: []
+      responses:
+        '204':
+          description: Logged out; cookies cleared.
+        '403':
+          description: 'Error codes: `CSRF_REJECTED`.'
+          content: *errorContent
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /v1/auth/password-reset/request:
+    post:
+      operationId: requestPasswordReset
+      tags: [Authentication]
+      summary: Request a password reset code
+      description: |
+        `email` identifies a regular account. Admin accounts cannot use the password-reset API. There is no account-type selection or selection-token flow for password reset.
+
+        Sends a verification code to the email when an active, verified regular account exists. If the account is pending deletion or unverified, no code is sent, but the response is the same. Always returns the same response to avoid revealing whether an email exists.
+
+        Only one password-reset code can exist per user; a new request replaces the previous code. Codes are stored only as a hash, expire after a short server-configured TTL, allow a limited number of attempts, and are deleted after use or expiry. Per-account resend cooldowns and per-IP rate limits apply.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmailRequest'
+      responses:
+        '202':
+          description: Accepted; response is identical whether or not the account exists.
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /v1/auth/password-reset/confirm:
+    post:
+      operationId: confirmPasswordReset
+      tags: [Authentication]
+      summary: Confirm a password reset
+      description: Only regular accounts can use this endpoint; admin password reset is not supported. `newPassword` follows the same 12-128 character policy as registration. The code is deleted immediately after successful use or after the maximum number of failed attempts. All existing refresh tokens for the account are deleted, and the current `access_token` and `refresh_token` cookies are cleared after a successful reset. A pending-deletion or unverified account has no reset code, so confirmation fails with `INVALID_OR_EXPIRED_CODE`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PasswordResetConfirmRequest'
+      responses:
+        '204':
+          description: Password reset; cookies cleared.
+        '400':
+          $ref: '#/components/responses/InvalidOrExpiredCode'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /v1/users/me:
+    get:
+      operationId: getMe
+      tags: [User control]
+      summary: Get the current user
+      description: Returns the current user. For the dev account, returns a synthetic user object derived from server configuration.
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: Current user.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: 'Error codes: `ACCOUNT_PENDING_DELETION`.'
+          content: *errorContent
+
+  /v1/users/me/deletion-request:
+    post:
+      operationId: requestDeletion
+      tags: [User control]
+      summary: Request permanent account deletion
+      description: |
+        This endpoint is for regular accounts only. An admin must be deleted by another admin and cannot use this self-service flow. A banned account cannot request account deletion and receives `403 ACCOUNT_BANNED`.
+
+        - `keepPosts = true` retains the user's tree-hollow posts and bottles with no author; other users' comments on those posts and bottles remain, while the user's own comments are deleted. Private orphaned tree-hollow posts remain stored but are not exposed by any endpoint.
+        - `keepPosts = false` deletes the user's tree-hollow posts and bottles and all comments on them.
+        - The user's own comments on other users' posts and bottles are always deleted, regardless of `keepPosts`.
+
+        The request immediately stalls the account: all refresh tokens and verification codes are deleted, and login plus every other authenticated endpoint returns `403 ACCOUNT_PENDING_DELETION`. Re-requesting deletion returns `409 DELETION_ALREADY_REQUESTED`. The user cannot use or modify the account while deletion is pending. The account is permanently deleted 7 days after the deletion request. The user cannot revert the request. An admin may revert a pending request before the scheduled deletion time.
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeletionRequestCreate'
+      responses:
+        '201':
+          description: Deletion request created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeletionRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: 'Error codes: `FORBIDDEN`, `ACCOUNT_BANNED`.'
+          content: *errorContent
+        '409':
+          description: 'Error codes: `DELETION_ALREADY_REQUESTED`.'
+          content: *errorContent
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /v1/users/me/tree-hollow/feed:
+    get:
+      operationId: listPersonalizedTreeHollowFeed
+      tags: [Community blog - Personalized tree hollow]
+      summary: List personalized tree-hollow feed
+      description: Same as `GET /tree-hollow/posts`, but excludes posts authored by users the caller has blocked.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/Query'
+        - $ref: '#/components/parameters/TagFilter'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Page of public tree-hollow posts.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TreeHollowPostPage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /v1/users/me/tree-hollow/posts:
+    get:
+      operationId: listOwnTreeHollowPosts
+      tags: [Community blog - Personalized tree hollow]
+      summary: List the caller's tree-hollow posts
+      description: Lists the caller's active tree-hollow posts, including private posts, newest first.
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: visibility
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/PostVisibility'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Page of the caller's posts.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TreeHollowPostPage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /v1/users/me/tree-hollow/posts/{postId}:
+    get:
+      operationId: getOwnTreeHollowPost
+      tags: [Community blog - Personalized tree hollow]
+      summary: Get the caller's tree-hollow post
+      description: Returns the caller's active post, including a private post. A non-owner, missing, or soft-deleted post returns `404 TREE_HOLLOW_POST_NOT_FOUND`.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PostId'
+      responses:
+        '200':
+          description: The caller's post.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TreeHollowPost'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: 'Error codes: `TREE_HOLLOW_POST_NOT_FOUND`.'
+          content: *errorContent
+
+  /v1/users/me/tree-hollow/posts/{postId}/comments:
+    get:
+      operationId: listOwnTreeHollowComments
+      tags: [Community blog - Personalized tree hollow]
+      summary: List comments on the caller's tree-hollow post
+      description: Returns the nested comment list for the caller's own post. This is the owner-facing way to read comments on a private post. A non-owner, missing, or soft-deleted post returns `404 TREE_HOLLOW_POST_NOT_FOUND`.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PostId'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Page of top-level comments with nested replies.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TreeHollowCommentPage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: 'Error codes: `TREE_HOLLOW_POST_NOT_FOUND`.'
+          content: *errorContent
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /v1/users/me/bottles:
+    get:
+      operationId: listOwnBottles
+      tags: [Community blog - Personalized bottles]
+      summary: List the caller's bottles
+      description: Lists the caller's active bottles, including closed bottles, newest first.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Page of the caller's bottles.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BottlePage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /v1/users/me/bottles/commented:
+    get:
+      operationId: listCommentedBottles
+      tags: [Community blog - Personalized bottles]
+      summary: List bottles the caller commented on
+      description: Lists active bottles the caller has commented on. Closed bottles are included; soft-deleted bottles are excluded.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Page of commented bottles.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BottlePage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /v1/users/me/blocks:
+    get:
+      operationId: listBlocks
+      tags: [Community blog - User blocks]
+      summary: List blocked users
+      description: Lists the usernames the caller has blocked.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Page of user blocks.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserBlockPage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+    post:
+      operationId: createBlock
+      tags: [Community blog - User blocks]
+      summary: Block a user by username
+      description: Blocks a user by username. Usernames are globally unique. The target must exist and must not be the caller. Blocking is idempotent. Blocking an already blocked user returns the existing block with `200 OK`; a new block returns `201 Created`. A block is only a viewer-side filter. It does not restrict the blocked user.
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BlockCreateRequest'
+      responses:
+        '200':
+          description: Existing block returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserBlock'
+        '201':
+          description: Block created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserBlock'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: 'Error codes: `FORBIDDEN`, `CANNOT_BLOCK_SELF`.'
+          content: *errorContent
+        '404':
+          description: 'Error codes: `USER_NOT_FOUND`.'
+          content: *errorContent
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /v1/users/me/blocks/{username}:
+    delete:
+      operationId: deleteBlock
+      tags: [Community blog - User blocks]
+      summary: Remove a user block
+      description: 'Removes a block. Idempotent: removing a block that does not exist returns `204`.'
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: username
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 100
+      responses:
+        '204':
+          description: Block removed (or did not exist).
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /v1/tags:
+    get:
+      operationId: listTags
+      tags: [Community blog - Tags]
+      summary: List shared tags
+      description: Lists shared tags alphabetically. `q` is a case-insensitive substring match on the tag name.
+      parameters:
+        - name: q
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 50
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Page of tags.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TagPage'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /v1/tree-hollow/posts:
+    get:
+      operationId: listTreeHollowPosts
+      tags: [Community blog - Tree hollow]
+      summary: List public tree-hollow posts
+      description: |
+        Lists public tree-hollow posts newest first. `q` searches title and body case-insensitively. Multiple `tag` parameters use AND semantics. Private and soft-deleted posts are excluded.
+
+        This public endpoint ignores authentication cookies and therefore does not apply the caller's user blocks. Use `GET /users/me/tree-hollow/feed` for block filtering.
+      parameters:
+        - $ref: '#/components/parameters/Query'
+        - $ref: '#/components/parameters/TagFilter'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Page of public tree-hollow posts.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TreeHollowPostPage'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+    post:
+      operationId: createTreeHollowPost
+      tags: [Community blog - Tree hollow]
+      summary: Create a tree-hollow post
+      description: |
+        `title` is optional and, when present, must be 1-250 characters. A null or omitted title is not displayed. `body` is required and must be 10-1000 characters. `visibility` is `public` or `private` and defaults to `public`. `tags` is optional, contains 0-15 tag names, and may reuse existing tags or create new ones. Tag names are trimmed, case-insensitive, 1-50 characters, and duplicate names are rejected.
+
+        A banned account returns `403 ACCOUNT_BANNED`. The dev account returns `403 FORBIDDEN`.
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TreeHollowPostCreate'
+      responses:
+        '201':
+          description: Post created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TreeHollowPost'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: 'Error codes: `FORBIDDEN`, `ACCOUNT_BANNED`.'
+          content: *errorContent
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /v1/tree-hollow/posts/{postId}:
+    get:
+      operationId: getTreeHollowPost
+      tags: [Community blog - Tree hollow]
+      summary: Get one public tree-hollow post
+      description: Returns one public, active tree-hollow post. A private or soft-deleted post returns `404 TREE_HOLLOW_POST_NOT_FOUND`.
+      parameters:
+        - $ref: '#/components/parameters/PostId'
+      responses:
+        '200':
+          description: Public tree-hollow post.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TreeHollowPost'
+        '404':
+          description: 'Error codes: `TREE_HOLLOW_POST_NOT_FOUND`.'
+          content: *errorContent
+    patch:
+      operationId: updateTreeHollowPost
+      tags: [Community blog - Tree hollow]
+      summary: Edit a tree-hollow post
+      description: |
+        Accepts any subset of `title`, `body`, `visibility`, `tags`; at least one editable field must be present. When `tags` is present, it replaces the post's tag set. Edits an active post with no time limit.
+
+        Changing `visibility` to `private` hides the post and its comments from other users. Existing comments remain stored and become author-only. A non-owner, missing, or soft-deleted post returns `404 TREE_HOLLOW_POST_NOT_FOUND`. A banned account returns `403 ACCOUNT_BANNED`.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PostId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TreeHollowPostUpdate'
+      responses:
+        '204':
+          description: Post updated.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: 'Error codes: `FORBIDDEN`, `ACCOUNT_BANNED`.'
+          content: *errorContent
+        '404':
+          description: 'Error codes: `TREE_HOLLOW_POST_NOT_FOUND`.'
+          content: *errorContent
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    delete:
+      operationId: deleteTreeHollowPost
+      tags: [Community blog - Tree hollow]
+      summary: Delete a tree-hollow post
+      description: Soft-deletes the post and hides it and its comments. Idempotent for the owner. Deleting a post by a banned account is allowed.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PostId'
+      responses:
+        '204':
+          description: Post deleted.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: 'Error codes: `TREE_HOLLOW_POST_NOT_FOUND`.'
+          content: *errorContent
+
+  /v1/tree-hollow/posts/{postId}/comments:
+    get:
+      operationId: listTreeHollowComments
+      tags: [Community blog - Tree hollow]
+      summary: List comments on a public tree-hollow post
+      description: Lists top-level comments with all nested replies, oldest first. A top-level deleted comment with non-deleted descendants is returned as an `isDeleted` placeholder; a deleted leaf is omitted. A private or soft-deleted post returns `404 TREE_HOLLOW_POST_NOT_FOUND`.
+      parameters:
+        - $ref: '#/components/parameters/PostId'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Page of top-level comments with nested replies.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TreeHollowCommentPage'
+        '404':
+          description: 'Error codes: `TREE_HOLLOW_POST_NOT_FOUND`.'
+          content: *errorContent
+        '422':
+          $ref: '#/components/responses/ValidationError'
+    post:
+      operationId: createTreeHollowComment
+      tags: [Community blog - Tree hollow]
+      summary: Create a tree-hollow comment
+      description: |
+        `body` is required and must be 1-1000 characters. `parentCommentId` is optional; it must belong to the same post and must not be soft-deleted. A missing, deleted, or other-post parent returns `404 TREE_HOLLOW_COMMENT_NOT_FOUND`. `reactionLabel` is optional and allowed only when `parentCommentId` is absent; a label on a reply returns `422 VALIDATION_ERROR`.
+
+        A public post can be commented on by any authenticated, non-banned user. A private post can be commented on only by its author. A banned account returns `403 ACCOUNT_BANNED`. The dev account returns `403 FORBIDDEN`.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PostId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TreeHollowCommentCreate'
+      responses:
+        '201':
+          description: Comment created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TreeHollowComment'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: 'Error codes: `FORBIDDEN`, `ACCOUNT_BANNED`.'
+          content: *errorContent
+        '404':
+          description: 'Error codes: `TREE_HOLLOW_POST_NOT_FOUND`, `TREE_HOLLOW_COMMENT_NOT_FOUND`.'
+          content: *errorContent
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /v1/tree-hollow/comments/{commentId}:
+    patch:
+      operationId: updateTreeHollowComment
+      tags: [Community blog - Tree hollow]
+      summary: Edit a tree-hollow comment
+      description: Accepts any subset of `body`, `reactionLabel`; at least one editable field must be present. Edits an active comment with no time limit. `reactionLabel` is allowed only on top-level comments; a reply must keep a null label. A non-owner, missing, or soft-deleted comment returns `404 TREE_HOLLOW_COMMENT_NOT_FOUND`.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/CommentId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TreeHollowCommentUpdate'
+      responses:
+        '204':
+          description: Comment updated.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: 'Error codes: `FORBIDDEN`, `ACCOUNT_BANNED`.'
+          content: *errorContent
+        '404':
+          description: 'Error codes: `TREE_HOLLOW_COMMENT_NOT_FOUND`.'
+          content: *errorContent
+        '422':
+          $ref: '#/components/responses/ValidationError'
+    delete:
+      operationId: deleteTreeHollowComment
+      tags: [Community blog - Tree hollow]
+      summary: Delete a tree-hollow comment
+      description: Soft-deletes the comment. If it has non-deleted descendants, it becomes a "comment deleted" placeholder; otherwise it is omitted. Idempotent for the owner.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/CommentId'
+      responses:
+        '204':
+          description: Comment deleted.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: 'Error codes: `TREE_HOLLOW_COMMENT_NOT_FOUND`.'
+          content: *errorContent
+
+  /v1/bottles:
+    post:
+      operationId: createBottle
+      tags: [Community blog - Floating bottle]
+      summary: Create a floating bottle
+      description: |
+        `body` is required and must be 10-1000 characters. `tags` is optional, contains 0-15 tag names, uses the shared tag namespace, and duplicate names are rejected. `openFor` is `1d`, `7d`, `30d`, or `90d` and defaults to `7d`.
+
+        A user may create at most 3 bottles per day. A fourth request returns `429 BOTTLE_CREATION_LIMIT_REACHED` with `Retry-After`. A banned account returns `403 ACCOUNT_BANNED`. The dev account returns `403 FORBIDDEN`.
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BottleCreate'
+      responses:
+        '201':
+          description: Bottle created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Bottle'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: 'Error codes: `FORBIDDEN`, `ACCOUNT_BANNED`.'
+          content: *errorContent
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          description: 'Error codes: `BOTTLE_CREATION_LIMIT_REACHED`, `RATE_LIMITED`.'
+          headers: *retryHeaders
+          content: *errorContent
+
+  /v1/bottles/pick:
+    post:
+      operationId: pickBottle
+      tags: [Community blog - Floating bottle]
+      summary: Pick a random visible bottle
+      description: |
+        `filter` is `all`, `not_commented`, or `commented` and defaults to `all`. Returns a random active, non-closed bottle that is not authored by the caller and not authored by a blocked user.
+
+        Full bottles have a lower pickup weight. A full-bottle pickup does not consume the daily pickup quota; `countedTowardLimit` is false for a full bottle. A user may make at most 20 counted pickups per day. A further request returns `429 BOTTLE_PICKUP_LIMIT_REACHED` with `Retry-After`. If no candidate exists, returns `204 No Content`. The response never exposes the bottle author.
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BottlePickRequest'
+      responses:
+        '200':
+          description: A bottle was picked.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BottlePickResult'
+        '204':
+          description: No candidate bottle is available.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: 'Error codes: `FORBIDDEN`.'
+          content: *errorContent
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          description: 'Error codes: `BOTTLE_PICKUP_LIMIT_REACHED`, `RATE_LIMITED`.'
+          headers: *retryHeaders
+          content: *errorContent
+
+  /v1/bottles/{bottleId}:
+    get:
+      operationId: getBottle
+      tags: [Community blog - Floating bottle]
+      summary: Get one visible bottle
+      description: Returns one bottle visible to the caller. A caller may view a bottle when they are its author, they have picked it, or they have commented on it. After the bottle closes, only the author and users who have commented on it may view it.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/BottleId'
+      responses:
+        '200':
+          description: Bottle.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Bottle'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: 'Error codes: `BOTTLE_NOT_FOUND`.'
+          content: *errorContent
+    patch:
+      operationId: updateBottle
+      tags: [Community blog - Floating bottle]
+      summary: Edit a floating bottle
+      description: Accepts any subset of `body`, `tags`, `openFor`; at least one editable field must be present. When `tags` is present, it replaces the bottle's tag set. Each successful edit counts toward the limit, including a change to `openFor`. The author may edit a bottle at most 3 times. A fourth edit returns `409 BOTTLE_EDIT_LIMIT_REACHED`. Changing `openFor` sets a new `openUntil` from the current time. A non-owner, missing, or soft-deleted bottle returns `404 BOTTLE_NOT_FOUND`. A banned account returns `403 ACCOUNT_BANNED`.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/BottleId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BottleUpdate'
+      responses:
+        '204':
+          description: Bottle updated.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: 'Error codes: `FORBIDDEN`, `ACCOUNT_BANNED`.'
+          content: *errorContent
+        '404':
+          description: 'Error codes: `BOTTLE_NOT_FOUND`.'
+          content: *errorContent
+        '409':
+          description: 'Error codes: `BOTTLE_EDIT_LIMIT_REACHED`.'
+          content: *errorContent
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    delete:
+      operationId: deleteBottle
+      tags: [Community blog - Floating bottle]
+      summary: Delete a floating bottle
+      description: Soft-deletes the bottle and hides it and its comments. Idempotent for the owner.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/BottleId'
+      responses:
+        '204':
+          description: Bottle deleted.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: 'Error codes: `BOTTLE_NOT_FOUND`.'
+          content: *errorContent
+
+  /v1/bottles/{bottleId}/comments:
+    get:
+      operationId: listBottleComments
+      tags: [Community blog - Floating bottle]
+      summary: List comments on a bottle
+      description: Lists the bottle's comments in chronological order. Access rules are the same as `GET /bottles/{bottleId}`. Comments are flat; no author identity is exposed and `isOwn` marks the caller's own comment.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/BottleId'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Page of bottle comments.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BottleCommentPage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: 'Error codes: `BOTTLE_NOT_FOUND`.'
+          content: *errorContent
+        '422':
+          $ref: '#/components/responses/ValidationError'
+    post:
+      operationId: createBottleComment
+      tags: [Community blog - Floating bottle]
+      summary: Comment on a bottle
+      description: |
+        `body` is required and must be 1-1000 characters. The caller must be able to view the bottle under the rules for `GET /bottles/{bottleId}`. A user may comment at most once per bottle, ever. A soft-deleted comment still counts, so the same user cannot comment again. The bottle must be open and have fewer than 150 active comments.
+
+        A closed bottle returns `409 BOTTLE_CLOSED`. A full bottle returns `409 BOTTLE_COMMENT_LIMIT_REACHED`. An existing comment by the caller returns `409 BOTTLE_ALREADY_COMMENTED`. A banned account returns `403 ACCOUNT_BANNED`.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/BottleId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BottleCommentCreate'
+      responses:
+        '201':
+          description: Comment created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BottleComment'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: 'Error codes: `ACCOUNT_BANNED`.'
+          content: *errorContent
+        '404':
+          description: 'Error codes: `BOTTLE_NOT_FOUND`.'
+          content: *errorContent
+        '409':
+          description: 'Error codes: `BOTTLE_CLOSED`, `BOTTLE_COMMENT_LIMIT_REACHED`, `BOTTLE_ALREADY_COMMENTED`.'
+          content: *errorContent
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /v1/bottles/comments/{commentId}:
+    patch:
+      operationId: updateBottleComment
+      tags: [Community blog - Floating bottle]
+      summary: Edit a bottle comment
+      description: Edits the caller's bottle comment with no time limit, including after the bottle closes. A non-owner, missing, or soft-deleted comment returns `404 BOTTLE_COMMENT_NOT_FOUND`.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/CommentId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BottleCommentUpdate'
+      responses:
+        '204':
+          description: Comment updated.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: 'Error codes: `FORBIDDEN`, `ACCOUNT_BANNED`.'
+          content: *errorContent
+        '404':
+          description: 'Error codes: `BOTTLE_COMMENT_NOT_FOUND`.'
+          content: *errorContent
+        '422':
+          $ref: '#/components/responses/ValidationError'
+    delete:
+      operationId: deleteBottleComment
+      tags: [Community blog - Floating bottle]
+      summary: Delete a bottle comment
+      description: Soft-deletes the comment and decrements the bottle's active comment count. Idempotent for the owner.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/CommentId'
+      responses:
+        '204':
+          description: Comment deleted.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: 'Error codes: `BOTTLE_COMMENT_NOT_FOUND`.'
+          content: *errorContent
+
+  /v1/report-reasons:
+    get:
+      operationId: listReportReasons
+      tags: [Community blog - Reports]
+      summary: List active report reasons
+      description: Returns active report reasons sorted for display.
+      responses:
+        '200':
+          description: Active report reasons.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReportReasonsResponse'
+
+  /v1/reports:
+    post:
+      operationId: createReport
+      tags: [Community blog - Reports]
+      summary: Report content
+      description: |
+        `targetType` is `tree_hollow_post`, `tree_hollow_comment`, `bottle`, or `bottle_comment`. `targetId` identifies the target; the target must be active and visible to the caller under the relevant subsystem rules. `reasonCode` must identify an active report reason. `details` is optional and limited to 2000 characters.
+
+        A user cannot report their own content. A duplicate report by the same user for the same target returns `409 ALREADY_REPORTED`. A banned account may still report content. Reported content stays visible until an admin resolves the report.
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReportCreate'
+      responses:
+        '201':
+          description: Report created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Report'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: 'Error codes: `FORBIDDEN`, `CANNOT_REPORT_SELF`.'
+          content: *errorContent
+        '404':
+          description: 'Error codes: `TARGET_NOT_FOUND`.'
+          content: *errorContent
+        '409':
+          description: 'Error codes: `ALREADY_REPORTED`.'
+          content: *errorContent
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /v1/notifications:
+    get:
+      operationId: listNotifications
+      tags: [Notifications]
+      summary: List the current user's notifications
+      description: Lists active notifications for the current user, newest first. The dev account cannot use notification endpoints and receives `403 FORBIDDEN`.
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: unreadOnly
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Page of notifications.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotificationPage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: 'Error codes: `FORBIDDEN`.'
+          content: *errorContent
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /v1/notifications/unread-count:
+    get:
+      operationId: getUnreadNotificationCount
+      tags: [Notifications]
+      summary: Get unread notification count
+      description: Returns the count of active, unread notifications for the current user.
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: Unread notification count.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UnreadCount'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: 'Error codes: `FORBIDDEN`.'
+          content: *errorContent
+
+  /v1/notifications/{notificationId}:
+    get:
+      operationId: getNotification
+      tags: [Notifications]
+      summary: Get one notification
+      description: Returns one active notification owned by the current user.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/NotificationId'
+      responses:
+        '200':
+          description: Notification.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Notification'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: 'Error codes: `FORBIDDEN`.'
+          content: *errorContent
+        '404':
+          description: 'Error codes: `NOTIFICATION_NOT_FOUND`.'
+          content: *errorContent
+    patch:
+      operationId: updateNotificationReadState
+      tags: [Notifications]
+      summary: Mark a notification read or unread
+      description: Sets `read_at` when `isRead` is `true`; clears `read_at` when `isRead` is `false`. Only active notifications owned by the current user can be updated. Non-owner, missing, or soft-deleted notifications return `404 NOTIFICATION_NOT_FOUND`.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/NotificationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NotificationReadUpdate'
+      responses:
+        '204':
+          description: Notification updated.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: 'Error codes: `FORBIDDEN`.'
+          content: *errorContent
+        '404':
+          description: 'Error codes: `NOTIFICATION_NOT_FOUND`.'
+          content: *errorContent
+        '422':
+          $ref: '#/components/responses/ValidationError'
+    delete:
+      operationId: deleteNotification
+      tags: [Notifications]
+      summary: Soft-delete a notification
+      description: Soft-deletes the notification by setting `deleted_at`. The user cannot restore it. Deleting an already soft-deleted notification returns `204`.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/NotificationId'
+      responses:
+        '204':
+          description: Notification deleted.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: 'Error codes: `FORBIDDEN`.'
+          content: *errorContent
+        '404':
+          description: 'Error codes: `NOTIFICATION_NOT_FOUND`.'
+          content: *errorContent
+
+  /v1/notifications/read-all:
+    post:
+      operationId: markAllNotificationsRead
+      tags: [Notifications]
+      summary: Mark all notifications read
+      description: Marks all active, unread notifications for the current user as read. Idempotent.
+      security:
+        - cookieAuth: []
+      responses:
+        '204':
+          description: All notifications marked read.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: 'Error codes: `FORBIDDEN`.'
+          content: *errorContent
+
+  /v1/internal/notifications:
+    post:
+      operationId: createInternalNotification
+      tags: [Internal]
+      summary: Create a notification (service-to-service)
+      description: |
+        Internal service-to-service endpoint; not exposed through the public API, public CORS, or user cookies. CSRF protection does not apply. Authenticated with the `x-internal-api-key` header. Outside production an unset key leaves the endpoint open to local service calls.
+
+        `type` must be `error`, `warning`, or `message`; `admin_message` is not allowed here. `priority` defaults to `medium`; `title` is optional; `body` is required. Rejects missing, deleted, or pending-deletion recipients.
+      security:
+        - internalApiKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InternalNotificationCreateRequest'
+      responses:
+        '201':
+          description: Notification created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Notification'
+        '403':
+          description: 'Error codes: `ACCOUNT_PENDING_DELETION`, `FORBIDDEN` (invalid internal API key).'
+          content: *errorContent
+        '404':
+          description: 'Error codes: `USER_NOT_FOUND`.'
+          content: *errorContent
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /v1/admin/users:
+    get:
+      operationId: adminListUsers
+      tags: [Admin]
+      summary: List users for administration
+      description: Lists users for administration. Admin routes require an admin account; the config-only dev account is also granted admin-level access. The dev account does not appear in user listings because it has no `users` row.
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: q
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 254
+        - name: accountType
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [regular, admin]
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Page of users.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserPage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: 'Error codes: `FORBIDDEN`.'
+          content: *errorContent
+        '422':
+          $ref: '#/components/responses/ValidationError'
+    post:
+      operationId: adminCreateUser
+      tags: [Admin]
+      summary: Create an admin account
+      description: Creates an admin account. The server sets `accountType = "admin"`. Email must be unique among `admin` accounts; username must be globally unique and follow the same policy as registration. If omitted, the server generates a random username.
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdminCreateUserRequest'
+      responses:
+        '201':
+          description: Admin account created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: 'Error codes: `FORBIDDEN`.'
+          content: *errorContent
+        '409':
+          description: 'Error codes: `USERNAME_TAKEN`, `EMAIL_TAKEN`.'
+          content: *errorContent
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /v1/admin/users/{userId}/deletion-request:
+    get:
+      operationId: adminGetDeletionRequest
+      tags: [Admin]
+      summary: Get a user's pending deletion request
+      description: Returns a regular user's pending deletion request.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '200':
+          description: Pending deletion request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeletionRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: 'Error codes: `FORBIDDEN`.'
+          content: *errorContent
+        '404':
+          description: 'Error codes: `NO_DELETION_REQUEST`, `USER_NOT_FOUND`.'
+          content: *errorContent
+    delete:
+      operationId: adminRevertDeletionRequest
+      tags: [Admin]
+      summary: Revert a pending deletion request
+      description: Reverts a pending deletion request before the scheduled deletion time. The account becomes active again; the user must log in again because refresh tokens were deleted.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '204':
+          description: Deletion request reverted.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: 'Error codes: `FORBIDDEN`.'
+          content: *errorContent
+        '404':
+          description: 'Error codes: `NO_DELETION_REQUEST`, `USER_NOT_FOUND`.'
+          content: *errorContent
+        '409':
+          description: 'Error codes: `DELETION_NOT_REVERSIBLE`.'
+          content: *errorContent
+
+  /v1/admin/users/{userId}:
+    delete:
+      operationId: adminDeleteUser
+      tags: [Admin]
+      summary: Delete another admin account
+      description: Deletes another admin account. An admin cannot delete their own account through this endpoint or through the self-service deletion flow. Regular-user accounts use their own deletion-request flow; an admin may revert a pending request.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '204':
+          description: Admin account deleted.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: 'Error codes: `FORBIDDEN`, `CANNOT_DELETE_SELF`.'
+          content: *errorContent
+        '404':
+          description: 'Error codes: `USER_NOT_FOUND`.'
+          content: *errorContent
+
+  /v1/admin/users/{userId}/notifications:
+    post:
+      operationId: adminCreateNotification
+      tags: [Admin]
+      summary: Create an admin notification for a user
+      description: |
+        Creates an admin notification for one user. The server forces `type = "admin_message"` and sets `read_at` and `deleted_at` to `NULL`. `type`, `read_at`, `deleted_at`, and `creation_date` cannot be set by the client. `priority` defaults to `medium`; `title` is optional; `body` is required.
+
+        The target must be an existing regular or admin account. A missing user or the dev account returns `404 USER_NOT_FOUND`. A pending-deletion account returns `403 ACCOUNT_PENDING_DELETION`. The notification content cannot be edited after creation.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdminNotificationCreateRequest'
+      responses:
+        '201':
+          description: Notification created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Notification'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: 'Error codes: `FORBIDDEN`, `ACCOUNT_PENDING_DELETION`.'
+          content: *errorContent
+        '404':
+          description: 'Error codes: `USER_NOT_FOUND`.'
+          content: *errorContent
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    get:
+      operationId: adminListUserNotifications
+      tags: [Admin]
+      summary: List notifications for a user
+      description: Lists notifications for the target user, newest first. Soft-deleted notifications are excluded unless `includeDeleted=true`. A missing user or the dev account returns `404 USER_NOT_FOUND`. Pending-deletion users may be viewed by admins but cannot receive new notifications.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+        - name: unreadOnly
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+        - name: type
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/NotificationType'
+        - name: priority
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/NotificationPriority'
+        - name: includeDeleted
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Page of notifications.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotificationPage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: 'Error codes: `FORBIDDEN`.'
+          content: *errorContent
+        '404':
+          description: 'Error codes: `USER_NOT_FOUND`.'
+          content: *errorContent
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /v1/admin/notifications/{notificationId}:
+    get:
+      operationId: adminGetNotification
+      tags: [Admin]
+      summary: Get any notification
+      description: Returns a notification. With `includeDeleted=true`, a soft-deleted notification is also returned.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/NotificationId'
+        - name: includeDeleted
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+      responses:
+        '200':
+          description: Notification.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Notification'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: 'Error codes: `FORBIDDEN`.'
+          content: *errorContent
+        '404':
+          description: 'Error codes: `NOTIFICATION_NOT_FOUND`.'
+          content: *errorContent
+        '422':
+          $ref: '#/components/responses/ValidationError'
+    patch:
+      operationId: adminUpdateNotificationReadState
+      tags: [Admin]
+      summary: Mark a user notification read or unread
+      description: Marks the notification read or unread for its owner. Only active notifications can be updated; a soft-deleted notification returns `404 NOTIFICATION_NOT_FOUND`.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/NotificationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NotificationReadUpdate'
+      responses:
+        '204':
+          description: Notification updated.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: 'Error codes: `FORBIDDEN`.'
+          content: *errorContent
+        '404':
+          description: 'Error codes: `NOTIFICATION_NOT_FOUND`.'
+          content: *errorContent
+        '422':
+          $ref: '#/components/responses/ValidationError'
+    delete:
+      operationId: adminDeleteNotification
+      tags: [Admin]
+      summary: Soft-delete any notification
+      description: Soft-deletes any notification. The user cannot restore it. Deleting an already soft-deleted notification returns `204`.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/NotificationId'
+      responses:
+        '204':
+          description: Notification deleted.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: 'Error codes: `FORBIDDEN`.'
+          content: *errorContent
+        '404':
+          description: 'Error codes: `NOTIFICATION_NOT_FOUND`.'
+          content: *errorContent
+
+  /v1/admin/reports:
+    get:
+      operationId: adminListReports
+      tags: [Admin]
+      summary: List reports
+      description: Lists reports newest first. Reporter identity is never exposed.
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/ReportStatus'
+        - name: targetType
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/ReportTargetType'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Page of reports.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminReportPage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: 'Error codes: `FORBIDDEN`.'
+          content: *errorContent
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /v1/admin/reports/{reportId}:
+    get:
+      operationId: adminGetReport
+      tags: [Admin]
+      summary: Get one report with target content
+      description: Returns one report with its target content and target author ID. `targetAuthorId` is admin-only and is null when the content is orphaned or its author was deleted. Reporter identity is never exposed.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ReportId'
+      responses:
+        '200':
+          description: Report with target content.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminReport'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: 'Error codes: `FORBIDDEN`.'
+          content: *errorContent
+        '404':
+          description: 'Error codes: `REPORT_NOT_FOUND`.'
+          content: *errorContent
+    patch:
+      operationId: adminHandleReport
+      tags: [Admin]
+      summary: Handle a report
+      description: |
+        `action` is one of:
+        - `dismiss`: marks the report `dismissed` with resolution `dismissed`.
+        - `delete_content`: soft-deletes the reported content, marks the report `resolved` with resolution `content_deleted`. It applies the same soft-delete rules as the corresponding user `DELETE` endpoint.
+        - `ban_author`: bans the target author, marks the report `resolved` with resolution `author_banned`. `banExpiresAt` is optional; null or omitted means a permanent ban. `banReason` is optional.
+
+        Only open reports can be handled. An already handled report returns `409 REPORT_ALREADY_HANDLED`. `ban_author` on content without an author returns `409 TARGET_HAS_NO_AUTHOR`. `ban_author` on an already actively banned author returns `409 ALREADY_BANNED`. An action that would ban the acting admin returns `403 CANNOT_BAN_SELF`. The admin may also use the account-ban endpoints independently.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ReportId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdminReportHandleRequest'
+      responses:
+        '204':
+          description: Report handled.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: 'Error codes: `FORBIDDEN`, `CANNOT_BAN_SELF`.'
+          content: *errorContent
+        '404':
+          description: 'Error codes: `REPORT_NOT_FOUND`.'
+          content: *errorContent
+        '409':
+          description: 'Error codes: `REPORT_ALREADY_HANDLED`, `TARGET_HAS_NO_AUTHOR`, `ALREADY_BANNED`.'
+          content: *errorContent
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /v1/admin/users/{userId}/bans:
+    get:
+      operationId: adminListUserBans
+      tags: [Admin]
+      summary: List a user's account bans
+      description: Lists account bans for the target user, newest first.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+        - name: activeOnly
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Page of account bans.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountBanPage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: 'Error codes: `FORBIDDEN`.'
+          content: *errorContent
+        '404':
+          description: 'Error codes: `USER_NOT_FOUND`.'
+          content: *errorContent
+        '422':
+          $ref: '#/components/responses/ValidationError'
+    post:
+      operationId: adminCreateUserBan
+      tags: [Admin]
+      summary: Create an account ban
+      description: |
+        Creates an account ban. `expiresAt` is optional; null or omitted means a permanent ban. The target must be an existing regular or admin account. The dev account has no `users` row and returns `404 USER_NOT_FOUND`. At most one active ban may exist per user. An active ban already exists returns `409 ALREADY_BANNED`. An admin cannot ban their own account: `403 CANNOT_BAN_SELF`.
+
+        A ban blocks creating/editing blog content and requesting account deletion. It allows login, reading, deleting one's own content, and reporting.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BanCreateRequest'
+      responses:
+        '201':
+          description: Account ban created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountBan'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: 'Error codes: `FORBIDDEN`, `CANNOT_BAN_SELF`.'
+          content: *errorContent
+        '404':
+          description: 'Error codes: `USER_NOT_FOUND`.'
+          content: *errorContent
+        '409':
+          description: 'Error codes: `ALREADY_BANNED`.'
+          content: *errorContent
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /v1/admin/users/{userId}/bans/{banId}:
+    delete:
+      operationId: adminRevokeUserBan
+      tags: [Admin]
+      summary: Revoke an account ban
+      description: Revokes a ban by setting `revoked_at`. Idempotent when the ban is already revoked. A ban that does not belong to the target user returns `404 ACCOUNT_BAN_NOT_FOUND`.
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+        - $ref: '#/components/parameters/BanId'
+      responses:
+        '204':
+          description: Ban revoked.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: 'Error codes: `FORBIDDEN`.'
+          content: *errorContent
+        '404':
+          description: 'Error codes: `USER_NOT_FOUND`, `ACCOUNT_BAN_NOT_FOUND`.'
+          content: *errorContent
+
+components:
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: access_token
+      description: Short-lived JWT access cookie. `HttpOnly; SameSite=Lax; Secure` when enabled; path `/v1`.
+    refreshCookie:
+      type: apiKey
+      in: cookie
+      name: refresh_token
+      description: Opaque refresh cookie used only by `POST /auth/refresh` and `POST /auth/logout`. `HttpOnly; SameSite=Lax; Secure` when enabled; path `/v1/auth`.
+    internalApiKey:
+      type: apiKey
+      in: header
+      name: x-internal-api-key
+      description: Shared secret for service-to-service internal endpoints. Mandatory in production.
+  headers:
+    RetryAfter:
+      description: Seconds to wait before retrying.
+      schema:
+        type: integer
+        minimum: 1
+  parameters:
+    Cursor:
+      name: cursor
+      in: query
+      required: false
+      description: Opaque pagination cursor.
+      schema:
+        type: string
+        maxLength: 500
+    Limit:
+      name: limit
+      in: query
+      required: false
+      description: Page size.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    Query:
+      name: q
+      in: query
+      required: false
+      description: Case-insensitive search query.
+      schema:
+        type: string
+        maxLength: 200
+    TagFilter:
+      name: tag
+      in: query
+      required: false
+      description: Repeatable tag filter; multiple tags use AND semantics.
+      style: form
+      explode: true
+      schema:
+        type: array
+        maxItems: 15
+        items:
+          type: string
+          maxLength: 50
+    PostId:
+      name: postId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    CommentId:
+      name: commentId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    BottleId:
+      name: bottleId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    NotificationId:
+      name: notificationId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    UserId:
+      name: userId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    BanId:
+      name: banId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    ReportId:
+      name: reportId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+  responses:
+    ValidationError:
+      description: 'Error codes: `VALIDATION_ERROR`.'
+      content: *errorContent
+    RateLimited:
+      description: 'Error codes: `RATE_LIMITED`.'
+      headers: *retryHeaders
+      content: *errorContent
+    Unauthorized:
+      description: 'Error codes: `UNAUTHORIZED`.'
+      content: *errorContent
+    InvalidOrExpiredCode:
+      description: 'Error codes: `INVALID_OR_EXPIRED_CODE`.'
+      content: *errorContent
+    PayloadTooLarge:
+      description: 'Error codes: `PAYLOAD_TOO_LARGE`.'
+      content: *errorContent
+    InternalError:
+      description: 'Error codes: `INTERNAL_ERROR`.'
+      content: *errorContent
+  schemas:
+    ErrorEnvelope:
+      type: object
+      required: [error]
+      properties:
+        error:
+          $ref: '#/components/schemas/Error'
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          description: Stable machine-readable error code.
+        message:
+          type: string
+          description: Human-readable message.
+        details:
+          description: Optional array of field errors or an error-specific object.
+          oneOf:
+            - type: array
+              items:
+                $ref: '#/components/schemas/FieldError'
+            - type: object
+              additionalProperties: true
+    FieldError:
+      type: object
+      required: [field, issue]
+      properties:
+        field:
+          type: string
+        issue:
+          type: string
+
+    AccountType:
+      type: string
+      enum: [regular, admin, dev]
+    User:
+      type: object
+      required: [id, username, email, emailVerified, accountType, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        username:
+          type: string
+        email:
+          type: string
+          format: email
+          description: Returned only to the account owner and admins.
+        emailVerified:
+          type: boolean
+        accountType:
+          $ref: '#/components/schemas/AccountType'
+        createdAt:
+          type: string
+          format: date-time
+    UserResponse:
+      type: object
+      required: [user]
+      properties:
+        user:
+          $ref: '#/components/schemas/User'
+    UserPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/User'
+        nextCursor:
+          type: [string, 'null']
+    DeletionRequest:
+      type: object
+      required: [requestedAt, scheduledDeletionAt, keepPosts]
+      properties:
+        requestedAt:
+          type: string
+          format: date-time
+        scheduledDeletionAt:
+          type: string
+          format: date-time
+        keepPosts:
+          type: boolean
+
+    NotificationType:
+      type: string
+      enum: [error, warning, message, admin_message]
+    NotificationPriority:
+      type: string
+      enum: [high, medium, low]
+    Notification:
+      type: object
+      required: [id, type, title, body, priority, isRead, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        type:
+          $ref: '#/components/schemas/NotificationType'
+        title:
+          type: [string, 'null']
+          maxLength: 200
+        body:
+          type: string
+          maxLength: 5000
+        priority:
+          $ref: '#/components/schemas/NotificationPriority'
+        isRead:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+      description: '`readAt`, `deletedAt`, and `extra_info` are not exposed.'
+    NotificationPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Notification'
+        nextCursor:
+          type: [string, 'null']
+    UnreadCount:
+      type: object
+      required: [count]
+      properties:
+        count:
+          type: integer
+          minimum: 0
+
+    Tag:
+      type: object
+      required: [id, name]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+    TagPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Tag'
+        nextCursor:
+          type: [string, 'null']
+
+    PostVisibility:
+      type: string
+      enum: [public, private]
+    TreeHollowPost:
+      type: object
+      required: [id, title, body, visibility, tags, authorNickname, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          type: [string, 'null']
+          maxLength: 250
+        body:
+          type: string
+          description: Markdown source text.
+        visibility:
+          $ref: '#/components/schemas/PostVisibility'
+        tags:
+          type: array
+          items:
+            $ref: '#/components/schemas/Tag'
+        authorNickname:
+          type: [string, 'null']
+          description: Account nickname (username); null when the author account was deleted.
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    TreeHollowPostPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/TreeHollowPost'
+        nextCursor:
+          type: [string, 'null']
+
+    ReactionLabel:
+      type: string
+      enum: [shared_experience, understand_you, different_perspective, have_a_question]
+    TreeHollowComment:
+      type: object
+      required: [id, postId, parentCommentId, reactionLabel, body, authorNickname, isDeleted, createdAt, updatedAt, replies]
+      properties:
+        id:
+          type: string
+          format: uuid
+        postId:
+          type: string
+          format: uuid
+        parentCommentId:
+          type: [string, 'null']
+          format: uuid
+        reactionLabel:
+          oneOf:
+            - $ref: '#/components/schemas/ReactionLabel'
+            - type: 'null'
+        body:
+          type: [string, 'null']
+        authorNickname:
+          type: [string, 'null']
+        isDeleted:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        replies:
+          type: array
+          items:
+            $ref: '#/components/schemas/TreeHollowComment'
+      description: 'A deleted comment with non-deleted descendants has `isDeleted: true`, `body: null`, `authorNickname: null`, `reactionLabel: null`, and its `replies`.'
+    TreeHollowCommentPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/TreeHollowComment'
+        nextCursor:
+          type: [string, 'null']
+
+    BottleOpenFor:
+      type: string
+      enum: [1d, 7d, 30d, 90d]
+    Bottle:
+      type: object
+      required: [id, body, tags, openUntil, isClosed, isFull, commentCount, isOwn, hasCommented, editsRemaining, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        body:
+          type: string
+          description: Markdown source text.
+        tags:
+          type: array
+          items:
+            $ref: '#/components/schemas/Tag'
+        openUntil:
+          type: string
+          format: date-time
+        isClosed:
+          type: boolean
+          description: Derived from `openUntil`.
+        isFull:
+          type: boolean
+          description: True when `commentCount >= 150`.
+        commentCount:
+          type: integer
+          minimum: 0
+          description: Number of active (non-deleted) comments.
+        isOwn:
+          type: boolean
+        hasCommented:
+          type: boolean
+          description: True when the caller has ever commented on the bottle, including a soft-deleted comment.
+        editsRemaining:
+          type: [integer, 'null']
+          minimum: 0
+          description: Exposed only to the author; `3 - edit_count`. No author identity is ever exposed.
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    BottlePage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Bottle'
+        nextCursor:
+          type: [string, 'null']
+    BottlePickFilter:
+      type: string
+      enum: [all, not_commented, commented]
+    BottlePickResult:
+      type: object
+      required: [bottle, countedTowardLimit, remainingPickups]
+      properties:
+        bottle:
+          $ref: '#/components/schemas/Bottle'
+        countedTowardLimit:
+          type: boolean
+        remainingPickups:
+          type: integer
+          minimum: 0
+    BottleComment:
+      type: object
+      required: [id, bottleId, body, isOwn, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        bottleId:
+          type: string
+          format: uuid
+        body:
+          type: string
+        isOwn:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+      description: No author identity is exposed.
+    BottleCommentPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/BottleComment'
+        nextCursor:
+          type: [string, 'null']
+
+    ReportTargetType:
+      type: string
+      enum: [tree_hollow_post, tree_hollow_comment, bottle, bottle_comment]
+    ReportReason:
+      type: object
+      required: [code, displayName, description]
+      properties:
+        code:
+          type: string
+        displayName:
+          type: string
+        description:
+          type: [string, 'null']
+    ReportReasonsResponse:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReportReason'
+    ReportReasonRef:
+      type: object
+      required: [code, displayName]
+      properties:
+        code:
+          type: string
+        displayName:
+          type: string
+    ReportStatus:
+      type: string
+      enum: [open, dismissed, resolved]
+    Report:
+      type: object
+      required: [id, targetType, targetId, reason, details, status, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        targetType:
+          $ref: '#/components/schemas/ReportTargetType'
+        targetId:
+          type: string
+          format: uuid
+        reason:
+          $ref: '#/components/schemas/ReportReasonRef'
+        details:
+          type: [string, 'null']
+        status:
+          $ref: '#/components/schemas/ReportStatus'
+        createdAt:
+          type: string
+          format: date-time
+    ReportResolution:
+      type: string
+      enum: [dismissed, content_deleted, author_banned]
+    AdminReport:
+      type: object
+      required: [id, targetType, targetId, target, targetAuthorId, reason, details, status, resolution, handledAt, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        targetType:
+          $ref: '#/components/schemas/ReportTargetType'
+        targetId:
+          type: string
+          format: uuid
+        target:
+          oneOf:
+            - type: object
+              additionalProperties: true
+            - type: 'null'
+          description: Corresponding content object, or null if the target is no longer available.
+        targetAuthorId:
+          type: [string, 'null']
+          format: uuid
+          description: Admin-only; null for orphaned content.
+        reason:
+          $ref: '#/components/schemas/ReportReasonRef'
+        details:
+          type: [string, 'null']
+        status:
+          $ref: '#/components/schemas/ReportStatus'
+        resolution:
+          oneOf:
+            - $ref: '#/components/schemas/ReportResolution'
+            - type: 'null'
+        handledAt:
+          type: [string, 'null']
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+    AdminReportPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminReport'
+        nextCursor:
+          type: [string, 'null']
+
+    UserBlock:
+      type: object
+      required: [username, blockedAt]
+      properties:
+        username:
+          type: string
+        blockedAt:
+          type: string
+          format: date-time
+    UserBlockPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/UserBlock'
+        nextCursor:
+          type: [string, 'null']
+    AccountBan:
+      type: object
+      required: [id, userId, reason, expiresAt, revokedAt, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        userId:
+          type: string
+          format: uuid
+        reason:
+          type: [string, 'null']
+        expiresAt:
+          type: [string, 'null']
+          format: date-time
+          description: Null for a permanent ban.
+        revokedAt:
+          type: [string, 'null']
+          format: date-time
+          description: Null while the ban is not revoked.
+        createdAt:
+          type: string
+          format: date-time
+    AccountBanPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AccountBan'
+        nextCursor:
+          type: [string, 'null']
+
+    RegisterRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        password:
+          type: string
+          minLength: 12
+          maxLength: 128
+        username:
+          type: string
+          minLength: 3
+          maxLength: 100
+          pattern: '^[A-Za-z0-9_-]+$'
+          description: Optional globally unique username; must not contain `@`.
+    EmailRequest:
+      type: object
+      required: [email]
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+    EmailVerificationConfirmRequest:
+      type: object
+      required: [email, code]
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        code:
+          type: string
+          minLength: 1
+          maxLength: 20
+    LoginRequest:
+      type: object
+      required: [account, password]
+      properties:
+        account:
+          type: string
+          minLength: 1
+          maxLength: 254
+          description: Email (contains `@`) or username.
+        password:
+          type: string
+          minLength: 1
+          maxLength: 1024
+    LoginSelectRequest:
+      type: object
+      required: [selectionToken, accountType]
+      properties:
+        selectionToken:
+          type: string
+          minLength: 1
+          maxLength: 4096
+        accountType:
+          $ref: '#/components/schemas/AccountType'
+    LoginSelectionDetails:
+      type: object
+      required: [selectionToken, accounts]
+      properties:
+        selectionToken:
+          type: string
+        accounts:
+          type: array
+          items:
+            type: object
+            required: [accountType]
+            properties:
+              accountType:
+                $ref: '#/components/schemas/AccountType'
+    PasswordResetConfirmRequest:
+      type: object
+      required: [email, code, newPassword]
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        code:
+          type: string
+          minLength: 1
+          maxLength: 20
+        newPassword:
+          type: string
+          minLength: 12
+          maxLength: 128
+    DeletionRequestCreate:
+      type: object
+      required: [keepPosts]
+      properties:
+        keepPosts:
+          type: boolean
+    BlockCreateRequest:
+      type: object
+      required: [username]
+      properties:
+        username:
+          type: string
+          minLength: 1
+          maxLength: 100
+
+    TreeHollowPostCreate:
+      type: object
+      required: [body]
+      properties:
+        title:
+          type: [string, 'null']
+          minLength: 1
+          maxLength: 250
+        body:
+          type: string
+          minLength: 10
+          maxLength: 1000
+          description: Markdown source text.
+        visibility:
+          $ref: '#/components/schemas/PostVisibility'
+          default: public
+        tags:
+          type: array
+          maxItems: 15
+          items:
+            type: string
+            minLength: 1
+            maxLength: 50
+    TreeHollowPostUpdate:
+      type: object
+      minProperties: 1
+      properties:
+        title:
+          type: [string, 'null']
+          minLength: 1
+          maxLength: 250
+        body:
+          type: string
+          minLength: 10
+          maxLength: 1000
+        visibility:
+          $ref: '#/components/schemas/PostVisibility'
+        tags:
+          type: array
+          maxItems: 15
+          items:
+            type: string
+            minLength: 1
+            maxLength: 50
+    TreeHollowCommentCreate:
+      type: object
+      required: [body]
+      properties:
+        body:
+          type: string
+          minLength: 1
+          maxLength: 1000
+        parentCommentId:
+          type: [string, 'null']
+          format: uuid
+        reactionLabel:
+          oneOf:
+            - $ref: '#/components/schemas/ReactionLabel'
+            - type: 'null'
+          description: Allowed only on top-level comments (when `parentCommentId` is absent).
+    TreeHollowCommentUpdate:
+      type: object
+      minProperties: 1
+      properties:
+        body:
+          type: string
+          minLength: 1
+          maxLength: 1000
+        reactionLabel:
+          oneOf:
+            - $ref: '#/components/schemas/ReactionLabel'
+            - type: 'null'
+          description: Allowed only on top-level comments.
+
+    BottleCreate:
+      type: object
+      required: [body]
+      properties:
+        body:
+          type: string
+          minLength: 10
+          maxLength: 1000
+          description: Markdown source text.
+        tags:
+          type: array
+          maxItems: 15
+          items:
+            type: string
+            minLength: 1
+            maxLength: 50
+        openFor:
+          $ref: '#/components/schemas/BottleOpenFor'
+          default: 7d
+    BottleUpdate:
+      type: object
+      minProperties: 1
+      properties:
+        body:
+          type: string
+          minLength: 10
+          maxLength: 1000
+        tags:
+          type: array
+          maxItems: 15
+          items:
+            type: string
+            minLength: 1
+            maxLength: 50
+        openFor:
+          $ref: '#/components/schemas/BottleOpenFor'
+    BottlePickRequest:
+      type: object
+      properties:
+        filter:
+          $ref: '#/components/schemas/BottlePickFilter'
+          default: all
+    BottleCommentCreate:
+      type: object
+      required: [body]
+      properties:
+        body:
+          type: string
+          minLength: 1
+          maxLength: 1000
+    BottleCommentUpdate:
+      type: object
+      required: [body]
+      properties:
+        body:
+          type: string
+          minLength: 1
+          maxLength: 1000
+    ReportCreate:
+      type: object
+      required: [targetType, targetId, reasonCode]
+      properties:
+        targetType:
+          $ref: '#/components/schemas/ReportTargetType'
+        targetId:
+          type: string
+          format: uuid
+        reasonCode:
+          type: string
+          maxLength: 50
+        details:
+          type: [string, 'null']
+          maxLength: 2000
+
+    NotificationReadUpdate:
+      type: object
+      required: [isRead]
+      properties:
+        isRead:
+          type: boolean
+    InternalNotificationCreateRequest:
+      type: object
+      required: [userId, type, body]
+      properties:
+        userId:
+          type: string
+          format: uuid
+        type:
+          type: string
+          enum: [error, warning, message]
+        title:
+          type: string
+          maxLength: 200
+        body:
+          type: string
+          minLength: 1
+          maxLength: 5000
+        priority:
+          $ref: '#/components/schemas/NotificationPriority'
+          default: medium
+    AdminCreateUserRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        password:
+          type: string
+          minLength: 12
+          maxLength: 128
+        username:
+          type: string
+          minLength: 3
+          maxLength: 100
+          pattern: '^[A-Za-z0-9_-]+$'
+    AdminNotificationCreateRequest:
+      type: object
+      required: [body]
+      properties:
+        title:
+          type: string
+          maxLength: 200
+        body:
+          type: string
+          minLength: 1
+          maxLength: 5000
+        priority:
+          $ref: '#/components/schemas/NotificationPriority'
+          default: medium
+    AdminReportHandleRequest:
+      type: object
+      required: [action]
+      properties:
+        action:
+          type: string
+          enum: [dismiss, delete_content, ban_author]
+        banExpiresAt:
+          type: [string, 'null']
+          format: date-time
+          description: Optional; null or omitted means a permanent ban.
+        banReason:
+          type: [string, 'null']
+          maxLength: 500
+    BanCreateRequest:
+      type: object
+      properties:
+        reason:
+          type: [string, 'null']
+          maxLength: 500
+        expiresAt:
+          type: [string, 'null']
+          format: date-time
+          description: Optional; null or omitted means a permanent ban.
+
